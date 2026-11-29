@@ -16,16 +16,19 @@ r"""本地 WebUI 服务
 """
 import argparse
 import atexit
+import base64
 import codecs
 import concurrent.futures
 import ctypes
 import datetime
 import hashlib
 import json
+import mimetypes
 import os
 import queue
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -44,6 +47,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import common                                                     # noqa: E402
+import dsh_session_import                                         # noqa: E402
 import ollama_client as ollama                                    # noqa: E402
 import mcp_client                                                 # noqa: E402
 import openai_client                                              # noqa: E402
@@ -83,6 +87,10 @@ ATTACHMENT_EXTS = (".txt", ".md")
 ATTACHMENT_MAX_BYTES = 1024 * 1024
 ATTACHMENT_MAX_AGE = 7 * 24 * 3600
 ATTACHMENT_PRUNE_AT = 0.0
+# DSH 会话导入：媒体单独存放，会话 JSON 只保存 URL，避免图片重复膨胀。
+DSH_IMPORT_DIR = os.path.join(CACHE_DIR, "dsh_imports")
+DSH_IMPORT_MAX_ZIP = 320 * 1024 * 1024
+DSH_MEDIA_PREFIX = "/session-media/"
 STATE = {"token": "", "started": time.time(), "train": None, "server": None}
 
 
@@ -438,6 +446,52 @@ def save_attachment(session_id, name, content):
             "size": len(raw), "ext": ext}
 
 
+def _dsh_import_media_dir(sid):
+    clean = _session_id(sid)
+    if not clean:
+        return ""
+    return os.path.join(DSH_IMPORT_DIR, clean, "media")
+
+
+def cleanup_dsh_import(sid):
+    """删除导入会话时一并清理独立 media 目录；失败不影响会话删除。"""
+    clean = _session_id(sid)
+    if not clean:
+        return
+    folder = os.path.join(DSH_IMPORT_DIR, clean)
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _dsh_workspace_for_cwd(path):
+    """按 DSH 会话 header.cwd 查找已有 WebUI 工作区；只做路径匹配。"""
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+    target = os.path.normcase(_canonical_path(raw))
+    for workspace in load_workspace_registry().get("workspaces") or []:
+        try:
+            current = os.path.normcase(_canonical_path(workspace.get("path")))
+        except OSError:
+            continue
+        if current == target:
+            return workspace
+    return None
+
+
+def _dsh_media_file(sid, name):
+    """解析 /session-media/<sid>/<name>，名字必须是安全单段文件名。"""
+    clean = _session_id(sid)
+    filename = str(name or "")
+    if not clean or not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        return None
+    media_dir = os.path.abspath(_dsh_import_media_dir(clean))
+    path = os.path.abspath(os.path.join(media_dir, filename))
+    if os.path.dirname(path) != media_dir or not os.path.isfile(path):
+        return None
+    return path
+
+
 def session_title(history, body_title=""):
     title = str(body_title or "").strip()
     if title:
@@ -579,6 +633,57 @@ def _strip_ui_messages(messages):
     return clean
 
 
+def _media_data_url(path):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return ""
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii"))
+
+
+def _resolve_dsh_media_messages(messages, sid):
+    """把导入会话 model_history 里的 dlqq-media:// 占位换成 DataURL。
+
+    只生成发送给上游的副本，不修改持久化的 model_history，否则会话 JSON
+    会被图片 base64 重复撑大。
+    """
+    if not sid or not messages:
+        return messages
+    cache = {}
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        item = dict(msg)
+        content = item.get("content")
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                part = dict(part)
+                if part.get("type") == "image_url":
+                    image = part.get("image_url")
+                    if isinstance(image, dict):
+                        image = dict(image)
+                        url = str(image.get("url") or "")
+                        if url.startswith(dsh_session_import.MEDIA_MARKER_PREFIX):
+                            name = url[len(dsh_session_import.MEDIA_MARKER_PREFIX):]
+                            path = _dsh_media_file(sid, name)
+                            if path:
+                                if name not in cache:
+                                    cache[name] = _media_data_url(path)
+                                if cache[name]:
+                                    image["url"] = cache[name]
+                        part["image_url"] = image
+                parts.append(part)
+            item["content"] = parts
+        out.append(item)
+    return out
+
+
 def merge_session_history(sid, messages, history_start=0):
     """把懒加载返回的最近历史片段和会话文件中的旧历史拼成模型输入。"""
     clean = _strip_ui_messages(messages)
@@ -699,6 +804,8 @@ def save_session(body):
         # 工具触碰过的目录：下一轮仍要包含这些目录下的嵌套 AGENTS.md，
         # 否则 digest 会来回变化，导致重复注入“指令已更新”。
         "instruction_paths": (old or {}).get("instruction_paths"),
+        # DSH 导入元数据（原工作区、media 清单）不能在前端普通保存时丢失。
+        "dsh_import": (old or {}).get("dsh_import"),
     }
     path = _session_path(sid)
     with SESSION_LOCK:
@@ -733,6 +840,7 @@ def delete_session(sid):
             except OSError:
                 return False
     cleanup_attachments(sid)
+    cleanup_dsh_import(sid)
     return True
 
 
@@ -753,6 +861,132 @@ def save_session_model_history(sid, messages, updates=None):
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except OSError:
             pass
+
+
+def _session_public_meta(data):
+    """保存/改名/移动接口只回传会话元数据，避免回传整段历史或 model_history。"""
+    if not isinstance(data, dict):
+        return None
+    return {
+        "id": data.get("id"),
+        "kind": data.get("kind") or "chat",
+        "title": data.get("title") or "新会话",
+        "workspace_id": data.get("workspace_id") or "",
+        "created_at": data.get("created_at") or 0,
+        "updated_at": data.get("updated_at") or 0,
+        "model": data.get("model") or "",
+    }
+
+
+def _dsh_public_session(data):
+    """导入接口只返回元数据，避免把整段历史/model_history 再传回浏览器。"""
+    if not isinstance(data, dict):
+        return None
+    return {
+        "id": data.get("id"),
+        "kind": data.get("kind") or "agent",
+        "title": data.get("title") or "DSH 导入会话",
+        "workspace_id": data.get("workspace_id") or "",
+        "created_at": data.get("created_at") or 0,
+        "updated_at": data.get("updated_at") or 0,
+        "dsh_import": data.get("dsh_import") or {},
+    }
+
+
+def import_dsh_session_archive(zip_bytes, workspace_id="", source_name=""):
+    """解析并保存一份 DSH v4 导出 ZIP，返回导入统计和会话元数据。"""
+    if not isinstance(zip_bytes, (bytes, bytearray)) or not zip_bytes:
+        raise ValueError("ZIP 数据为空")
+    if len(zip_bytes) > DSH_IMPORT_MAX_ZIP:
+        raise ValueError("ZIP 超过 320MB，拒绝导入")
+    sid = uuid.uuid4().hex
+    media_dir = _dsh_import_media_dir(sid)
+    try:
+        parsed = dsh_session_import.import_dsh_zip(
+            zip_bytes, sid, media_dir=media_dir)
+        header = parsed.get("header") if isinstance(parsed.get("header"), dict) else {}
+        cwd = str(header.get("cwd") or "").strip()
+        registry = load_workspace_registry()
+        target = None
+        if workspace_id:
+            target = find_workspace(workspace_id)
+            if not target:
+                raise ValueError("指定的工作区不存在")
+        if target is None:
+            target = _dsh_workspace_for_cwd(cwd)
+        if target is None:
+            target = default_workspace(registry)
+        if not target:
+            raise ValueError("没有可用的 WebUI 工作区")
+        target_path = str(target.get("path") or "")
+        created = header.get("createdAt")
+        try:
+            created_at = float(created) / 1000.0
+        except (TypeError, ValueError):
+            created_at = time.time()
+        body = {
+            "id": sid,
+            "kind": "agent",
+            "workspace_id": target.get("id") or "",
+            "history": parsed.get("history") or [],
+            "title": parsed.get("title") or "DSH 导入会话",
+            "model": "",
+            "server": "",
+            "tools": [],
+            "mcp_enabled": False,
+            "mcp_servers": [],
+            "mcp_tools": {},
+            "thinking": "default",
+        }
+        data = save_session(body)
+        if not data:
+            raise ValueError("创建导入会话失败")
+        model_history = parsed.get("model_history") or []
+        runtime_sections = _runtime_context_sections(target_path, target.get("title") or "")
+        instruction_files = _workspace_instruction_files(target_path)
+        instruction_digest = _instruction_digest(instruction_files)
+        meta = {
+            "session_id": str(header.get("id") or ""),
+            "format_version": "4",
+            "original_cwd": cwd,
+            "source_name": str(source_name or ""),
+            "imported_at": time.time(),
+            "media_files": sorted((parsed.get("media") or {}).values()),
+            "stats": parsed.get("stats") or {},
+            "warnings": parsed.get("warnings") or [],
+        }
+        updates = {
+            "created_at": created_at,
+            "dsh_import": meta,
+            "context_snapshot": runtime_sections,
+            "instruction_snapshot": instruction_digest,
+            "instruction_paths": [],
+            "last_time_context": time.time(),
+        }
+        if model_history:
+            save_session_model_history(sid, model_history, updates)
+        # model_history 为空时 save_session_model_history 不写；补一次元数据。
+        current = load_session(sid) or {}
+        if not current.get("dsh_import"):
+            current.update(updates)
+            path = _session_path(sid)
+            with SESSION_LOCK:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(current, f, ensure_ascii=False, indent=2)
+        current = load_session(sid) or data
+        return {
+            "ok": True,
+            "session": _dsh_public_session(current),
+            "workspace": target,
+            "original_cwd": cwd,
+            "stats": parsed.get("stats") or {},
+            "warnings": parsed.get("warnings") or [],
+            "media_files": len(parsed.get("media") or {}),
+        }
+    except Exception:
+        cleanup_dsh_import(sid)
+        delete_session(sid)
+        raise
 
 
 def rename_session(sid, title):
@@ -2717,10 +2951,47 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _session_media(self, path):
+        """提供导入会话的图片；路径是 /session-media/<sid>/<safe-name>。
+
+        这里故意不 load_session：图片懒加载会逐个请求，读取几十 MB 的会话 JSON
+        只为校验一个文件名不值得；目录和随机会话 ID 已限定在导入媒体侧车。
+        """
+        rel = path[len(DSH_MEDIA_PREFIX):]
+        parts = rel.split("/", 1)
+        if len(parts) != 2:
+            self._err(404, "media 不存在")
+            return
+        sid = unquote(parts[0])
+        name = unquote(parts[1])
+        fp = _dsh_media_file(sid, name)
+        if not fp:
+            self._err(404, "media 不存在")
+            return
+        try:
+            with open(fp, "rb") as f:
+                raw = f.read()
+        except OSError:
+            self._err(404, "media 不存在")
+            return
+        ctype = mimetypes.guess_type(fp)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "max-age=31536000, immutable")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query, keep_blank_values=True)
         path = u.path
+        if path.startswith(DSH_MEDIA_PREFIX):
+            self._session_media(path)
+            return
         if not path.startswith("/api/"):
             self._static(path)
             return
@@ -2736,6 +3007,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = load_session(sid)
                 if not data:
                     return self._err(404, "会话不存在")
+                # 完整模型历史只给后端续聊用，不回传浏览器；导入会话可能很大。
+                data = dict(data)
+                data.pop("model_history", None)
                 extra = {}
                 if (qs.get("history_page") or [""])[0]:
                     page = session_history_page(
@@ -2869,11 +3143,38 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._err(404, f"未知接口：{path}")
 
+    def _import_dsh(self, qs):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0:
+            return self._err(400, "ZIP 数据为空")
+        if length > DSH_IMPORT_MAX_ZIP:
+            return self._err(400, "ZIP 超过 320MB，拒绝导入")
+        try:
+            raw = self.rfile.read(length)
+            workspace_id = (qs.get("workspace_id") or [""])[0]
+            name = (qs.get("name") or [""])[0]
+            result = import_dsh_session_archive(
+                raw, workspace_id=workspace_id, source_name=name)
+            reg = load_workspace_registry()
+            self._json({"ok": True, **result,
+                        "sessions": list_sessions(),
+                        "workspaces": reg.get("workspaces") or []})
+        except ValueError as e:
+            self._err(400, str(e))
+        except Exception as e:
+            self._err(500, f"{type(e).__name__}: {e}")
+
     def do_POST(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
         path = u.path
         if not self._auth(qs):
+            return
+        if path == "/api/sessions/import-dsh":
+            self._import_dsh(qs)
             return
         body = self._body()
 
@@ -2925,7 +3226,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = save_session(body)
                 if not data:
                     return self._err(400, "会话数据不合法")
-                self._json({"ok": True, "session": data,
+                self._json({"ok": True, "session": _session_public_meta(data),
                             "sessions": list_sessions(),
                             "workspaces": load_workspace_registry().get("workspaces") or []})
             elif path == "/api/sessions/delete":
@@ -2935,12 +3236,12 @@ class Handler(BaseHTTPRequestHandler):
                 data = rename_session(body.get("id") or "", body.get("title") or "")
                 if not data:
                     return self._err(404, "会话不存在")
-                self._json({"ok": True, "session": data})
+                self._json({"ok": True, "session": _session_public_meta(data)})
             elif path == "/api/sessions/move":
                 data = move_session(body.get("id") or "", body.get("workspace_id") or "")
                 if not data:
                     return self._err(400, "会话或工作区不存在，且只有 Agent 会话可以移动")
-                self._json({"ok": True, "session": data,
+                self._json({"ok": True, "session": _session_public_meta(data),
                             "sessions": list_sessions()})
             elif path == "/api/attachments":
                 # 输入区粘贴/选择的 .txt/.md 先缓存，前端再把返回的绝对路径追加到消息里。
@@ -3929,6 +4230,8 @@ class Handler(BaseHTTPRequestHandler):
                 if backend == "openai":
                     payload.update(openai_thinking_payload(
                         thinking_info, thinking, api=api))
+                    payload["messages"] = _resolve_dsh_media_messages(
+                        payload.get("messages"), session_id)
                     try:
                         conn, resp = _open_chat_stream(
                             api, payload, timeout=openai_client.chat_timeout(api))
@@ -3949,6 +4252,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     payload.update(ollama_thinking_payload(
                         ollama.model_thinking(tag), thinking))
+                    payload["messages"] = _resolve_dsh_media_messages(
+                        payload.get("messages"), session_id)
                     conn, resp = ollama.open_chat(payload, timeout=600)
                 if resp.status < 200 or resp.status >= 300:
                     raw = resp.read().decode("utf-8", errors="replace")

@@ -472,6 +472,10 @@
   .agent-tool-result pre { margin:0; padding:8px 10px; max-height:380px; }
   .agent-tool-result .tool-search-context { max-height:150px; padding:5px 7px; }
   .agent-tool-result .tool-raw pre { margin:4px 0 0; max-height:220px; }
+  .agent-image-step { padding:4px 0 4px 23px; }
+  .agent-image-step img { display:block; max-width:min(100%, 760px); max-height:520px;
+                          object-fit:contain; border:1px solid var(--line);
+                          border-radius:8px; background:#0b0f15; cursor:zoom-in; }
   /* 上下文注入：只有本轮真正追加 AGENTS/runtime/time 时才出现，和思考/工具一样默认折叠 */
   .agent-inject-step > summary { color:#9fb8d8; }
   .agent-inject-tag { flex:0 0 auto; margin-left:2px; padding:0 6px; border-radius:999px;
@@ -999,9 +1003,11 @@
         <div class="panehead">
           <span>工作区</span>
           <button id="btnAgentSideCollapse" class="sidecollapse" type="button" title="收起侧边栏">‹</button>
+          <button id="btnAgentImportDsh" type="button" title="导入 DSH 会话 ZIP">导入</button>
           <button id="btnAgentWorkspaceAdd" title="添加工作区">＋</button>
         </div>
         <div class="workspace-list agent-tree" id="agentWorkspaceList"></div>
+        <input id="agentDshFile" type="file" accept=".zip,application/zip" hidden>
         <div class="sideresizer" id="agentSideResizer" title="拖动调整宽度"></div>
       </aside>
       <div class="side-rail" id="agentSideRail">
@@ -1973,6 +1979,64 @@ async function addAgentWorkspace() {
     else renderSessionLists();
   } catch (e) {
     toast('添加工作区失败');
+  }
+}
+
+async function importAgentDshSession(file) {
+  const fileInput = $('#agentDshFile');
+  if (fileInput) fileInput.value = '';
+  if (!file) return;
+  if (!/\.zip$/i.test(file.name || '')) {
+    return toast('请选择 DSH 导出的 session ZIP');
+  }
+  const wsId = CURRENT_AGENT_WORKSPACE || DEFAULT_WORKSPACE_ID;
+  const ws = WORKSPACES.find(w => w.id === wsId) || {};
+  const target = ws.title || ws.path || '当前工作区';
+  if (!confirm(`将 DSH 会话导入到工作区“${target}”？\n\nDSH 原工作区可能不同，导入结果会显示原路径。`)) {
+    return;
+  }
+  const btn = $('#btnAgentImportDsh');
+  if (btn) btn.disabled = true;
+  toast('正在导入 DSH 会话…', 120000);
+  try {
+    const resp = await fetch(
+      `/api/sessions/import-dsh?t=${encodeURIComponent(TOKEN)}` +
+      `&workspace_id=${encodeURIComponent(wsId)}` +
+      `&name=${encodeURIComponent(file.name || '')}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: file,
+      });
+    let r = null;
+    try { r = await resp.json(); } catch (e) { r = null; }
+    if (!resp.ok || !r || !r.ok) {
+      return toast('导入失败：' + ((r && r.error) || `HTTP ${resp.status}`), 8000);
+    }
+    SESSIONS = r.sessions || SESSIONS;
+    WORKSPACES = r.workspaces || WORKSPACES;
+    if (r.session && r.session.workspace_id) {
+      CURRENT_AGENT_WORKSPACE = r.session.workspace_id;
+    }
+    mergeSessionList(SESSIONS);
+    renderSessionLists();
+    if (r.session && r.session.id) {
+      await openSession('agent', r.session.id);
+    }
+    const stats = r.stats || {};
+    let msg = `DSH 会话已导入：${stats.user_messages || 0} 条提问、` +
+      `${stats.final_answers || 0} 条最终回答、${stats.images_total || 0} 张图片`;
+    if (r.original_cwd && r.workspace && r.workspace.path &&
+        r.original_cwd.replace(/[\\/]+$/, '').toLowerCase() !==
+        String(r.workspace.path).replace(/[\\/]+$/, '').toLowerCase()) {
+      msg += `；原工作区：${r.original_cwd}`;
+    }
+    toast(msg, 8000);
+  } catch (e) {
+    toast('导入失败：' + e.message, 8000);
+  } finally {
+    if (btn) btn.disabled = false;
+    const input = $('#agentDshFile');
+    if (input) input.value = '';
   }
 }
 
@@ -4100,8 +4164,18 @@ function agentCollectSteps(out) {
   return steps;
 }
 
-function agentAppendSavedAnswer(out, raw, ts) {
-  const a = agentEnsureAnswer(out);
+function agentAppendSavedAnswer(out, raw, ts, forceNew) {
+  let a = null;
+  if (forceNew) {
+    const body = el('div', 'agent-step agent-answer body');
+    body.dataset.raw = '';
+    body.dataset.time = ts || '';
+    out.flow.appendChild(body);
+    a = { body, raw: '' };
+    out.answers.push(a);
+  } else {
+    a = agentEnsureAnswer(out);
+  }
   a.raw = raw || '';
   a.body.dataset.raw = a.raw;
   a.body.dataset.time = ts || '';
@@ -4149,9 +4223,18 @@ function agentRenderSavedTurn(m, index) {
         !!step.isError);
       if (step.isError) card.details.classList.add('err');
       agentToolStatus(card, status);
+    } else if (step.type === 'image') {
+      const wrap = el('div', 'agent-step agent-image-step');
+      const image = el('img');
+      image.src = step.url || '';
+      image.alt = '导入图片';
+      image.title = '点击查看大图';
+      image.loading = 'lazy';
+      wrap.appendChild(image);
+      out.flow.appendChild(wrap);
     } else if (step.type === 'answer') {
       if (!step.raw) return;
-      agentAppendSavedAnswer(out, step.raw, step.ts);
+      agentAppendSavedAnswer(out, step.raw, step.ts, true);
       hasAnswer = true;
     }
   });
@@ -5619,6 +5702,14 @@ $('#btnMcpDelete').onclick = deleteMcpConfig;
 $('#btnMcpTest').onclick = testMcpConfig;
 $('#mcpTransport').addEventListener('change', mcpTransportChanged);
 $('#btnAgentWorkspaceAdd').onclick = addAgentWorkspace;
+$('#btnAgentImportDsh').onclick = () => {
+  const input = $('#agentDshFile');
+  if (input) input.click();
+};
+$('#agentDshFile').onchange = e => {
+  const file = e.target.files && e.target.files[0];
+  importAgentDshSession(file);
+};
 $('#btnAgentSend').onclick = () => composerPrimaryAction('agent');
 $('#btnAgentPlus').onclick = () => openPlusMenu('agent');
 $('#btnAgentModel').onclick = () => openModelMenu('agent');

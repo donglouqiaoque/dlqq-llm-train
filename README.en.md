@@ -717,6 +717,7 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
   python\               project Python: stdlib + ensurepip (training deps installed from Environment tab)
 code\                   all Python
   webui.py              local web service: static files + JSON API + SSE + child processes
+  dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
   train.py              training (data pipeline + model + loop + sampling)
   chat.py               chat core: ChatSession (load / streaming reply / set params)
@@ -736,7 +737,7 @@ properties\             four training configs
 res\                    corpora (not in git)
 model\                  training output (model\<name>\ standard HF directory + checkpoint-<step>\ + .sha256)
                         config.json / model.safetensors / chars.json / meta.json
-.cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments (directory tracked, contents ignored)
+.cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media (directory tracked, contents ignored)
 .ai_res\                AI scratch area (not in git, never used for training)
 THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
 ```
@@ -915,7 +916,23 @@ page reload). When the master switch or a specific server is off, that server's 
 sent to the model, while MCP processes stay resident and other sessions are unaffected. If two
 enabled servers expose the same tool name, the backend keeps the first enabled server to avoid
 ambiguous calls. Old sessions that only have the single `server` / `tools` fields are migrated to
-one enabled server automatically. For each message:
+one enabled server automatically.
+
+The Agent sidebar's **Import** button imports a **DSH v4 session ZIP** exported by the current
+DeepSeek Harness (validated against its latest format; older or other formats are rejected). The
+importer preserves the original user messages/images, AI text, reasoning, tool calls/results, and
+context injections:
+message and image counts follow the original events one-for-one with no merging or deduplication,
+and turns without a final answer are imported as stopped/incomplete. Images are copied to
+`.cache/dsh_imports/` and referenced through `/session-media/...`, so they are requested only when
+the corresponding history page is rendered. The original workspace is read from the session header
+`cwd` and recorded. The WebUI Import button targets the workspace currently selected in the
+sidebar and shows the original path in the result; an API call without `workspace_id` matches
+`cwd` against registered workspaces and falls back to the default workspace.
+The import builds both a display history (raw append events) and a model history (folded DSH
+surface append/replace events), so the model context keeps the original effective length; images
+are converted to DataURLs only when a request is sent.
+For each message:
 
 ```text
 user message → model tool_calls → MCP tools/call → tool result → model continues

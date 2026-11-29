@@ -101,6 +101,7 @@
   python/               项目 Python：标准库 + ensurepip（构建产物，不进版本库）
 code/                   所有 Python
   webui.py              本地 Web 服务：静态页 + JSON API + SSE + 子进程管理
+  dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
   chat.py               对话核心：ChatSession（load / reply_stream / set_params）
@@ -119,7 +120,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
 properties/             四个训练配置（要开源，注释写给外人看）
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
-.cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件（内容忽略；Windows 下自动隐藏）
+.cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体（内容忽略；Windows 下自动隐藏）
 THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
 ```
 
@@ -188,6 +189,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/openai/model` | 保存单个模型的手工能力覆盖（上下文、输出、工具、输入类型、思考档位） |
 | GET | `/api/sessions` | 会话列表；`?id=` 返回单个会话；`?id=&history_page=1&history_turns=5&history_before=<n>` 只返回最近 5 个用户轮次及 `history_total` / `history_start` / `history_has_more` / 用户轮次 `history_outline`（也兼容旧的 `history_limit=<消息条数>`）；`?kind=chat\|agent&workspace=` 过滤 |
 | POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
+| POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/dsh_imports/<会话>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
 | POST | `/api/sessions/delete` | 删除会话（同时清理该会话的附件缓存目录） |
 | POST | `/api/sessions/rename` | 会话改名 |
 | POST | `/api/sessions/move` | 把 Agent 会话移动到另一个工作区 |
@@ -323,6 +325,15 @@ MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers`
 即使会话还没有消息，也会保存一个空会话（标题“新会话”）用于刷新后恢复 MCP 设置。
 首次进入 Agent 时先建立草稿会话，并按已加载的 MCP 配置同步总开关和工具数量；
 MCP 按钮必须一开始就显示正确状态，不能依赖点开 MCP 浮层后才刷新。
+Agent 侧栏【导入】支持 DSH v4 导出的会话 ZIP（只接受当前 DeepSeek Harness v4，
+旧版或其他格式明确拒绝）。导入按原始 append 事件逐条生成 `history`，用户消息、AI 文本、
+思考、工具调用/结果、上下文注入、图片数量不合并/不去重；无最终回答的轮次保留为停止/未完成。
+媒体复制到 `.cache/dsh_imports/<会话>/media`，历史里只写 `/session-media/<会话>/<文件>`
+引用，由未鉴权的本机 GET 路由按需返回，避免会话 JSON 存 base64。`model_history` 按 DSH
+surface 的 append/replace 折叠生成，保留有效上下文；图片在请求前由 `_resolve_dsh_media_messages`
+转 DataURL，不写回会话。`GET /api/sessions?id=` 不回传 `model_history`。目标工作区由
+`workspace_id` 指定；未指定时按 header.cwd 匹配已有工作区，再回退默认工作区。导入元数据
+`dsh_import` 在普通保存/移动/删除时必须保留或清理对应媒体目录。
 带工具时按
 `tool_calls → tools/call → tool result` 循环，直到模型不再返回工具调用；
 不再使用固定 8 轮上限，用户可随时停止；

@@ -122,6 +122,7 @@ Everything except the .runtime\ launcher and bundled interpreter lives under cod
   python/               project Python: stdlib + ensurepip (build output, not in git)
 code/                   all Python
   webui.py              local web service: static files + JSON API + SSE + child processes
+ dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
   train.py              training (data pipeline + model + loop + sampling)
   chat.py               chat core: ChatSession (load / reply_stream / set_params)
@@ -140,7 +141,7 @@ web/                    frontend, served by webui.py (no separate web server)
 properties/             four training configs (open-sourced, comments written for outsiders)
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
-.cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments (contents ignored; hidden on Windows)
+.cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media (contents ignored; hidden on Windows)
 THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
 ```
 
@@ -215,6 +216,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/openai/model` | save one model's manual capability overrides (context, output, tools, input types, reasoning levels) |
 | GET | `/api/sessions` | session list; `?id=` returns one; `?id=&history_page=1&history_turns=5&history_before=<n>` returns the latest 5 user turns plus `history_total` / `history_start` / `history_has_more` / user-turn `history_outline` (legacy `history_limit=<messages>` is still accepted); `?kind=chat\|agent&workspace=` filters |
 | POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list and `mcp_tools` stores each server's tool selection; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
+| POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/dsh_imports/<session>/media` and served lazily by `GET /session-media/<session>/<file>` |
 | POST | `/api/sessions/delete` | delete a session (also removes its attachment cache folder) |
 | POST | `/api/sessions/rename` | rename a session |
 | POST | `/api/sessions/move` | move an Agent session to another workspace |
@@ -367,7 +369,19 @@ stored separately. Server/tool changes are saved immediately; even a session wit
 saved as an empty “new session” so the MCP setup survives a page reload. The first time the Agent
 tab opens, a draft session is created and the MCP master switch/tool count is synchronized from
 the loaded configuration; the button must show the correct state immediately rather than waiting
-for the MCP popover to be opened. With tools it loops over
+for the MCP popover to be opened. The Agent sidebar **Import** button accepts a DSH v4 session ZIP
+exported by the current DeepSeek Harness; older or other formats are rejected. Import builds the
+UI `history` from raw append events one-for-one (user messages, AI text, reasoning, tool
+calls/results, context injections, and images are never merged or deduplicated; turns without a
+final answer stay stopped/incomplete). Media is copied to `.cache/dsh_imports/<session>/media` and
+the history stores only `/session-media/<session>/<file>` references, served by an unauthenticated
+localhost GET route only when a page renders. `model_history` is folded from the DSH surface
+append/replace events to preserve the effective context; images become DataURLs only in the
+request copy via `_resolve_dsh_media_messages` and are not written back. `GET /api/sessions?id=`
+does not return `model_history`. The target workspace comes from the request `workspace_id`;
+without it, `header.cwd` is matched against registered workspaces and then the default workspace
+is used. `dsh_import` metadata must survive normal save/move and be removed with its media folder
+on delete. With tools it loops over
 `tool_calls → tools/call → tool result` until the model stops requesting tools; the fixed
 8-round cap is removed and the user can stop at any time;
 each round uses SSE, the final answer streams token by token; the turn header shows status and

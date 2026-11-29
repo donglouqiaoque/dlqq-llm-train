@@ -641,6 +641,7 @@ chat_max_new=200
   python\               项目 Python：标准库 + ensurepip（训练依赖由环境页安装）
 code\                   所有 Python
   webui.py              本地 Web 服务：静态页 + JSON API + SSE + 子进程管理
+  dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
   env_install.py        用项目 Python 安装训练 / 对话依赖
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
   chat.py               对话核心：ChatSession（加载 / 流式回复 / 改参数）
@@ -660,7 +661,7 @@ properties\             四个训练配置
 res\                    语料目录（不进版本库）
 model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\ + .sha256）
                         每个目录含 config.json / model.safetensors / chars.json / meta.json
-.cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件（目录纳入版本控制，内容忽略）
+.cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体（目录纳入版本控制，内容忽略）
 .ai_res\                AI 临时目录（不进版本库，不参与训练）
 THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
 ```
@@ -821,6 +822,16 @@ MCP 状态，按钮直接显示正确的开关和工具数量，不需要再点�
 空会话，刷新页面后能恢复这些设置。关闭总开关或某台服务器后，该服务器的 `tools` 不会发送给模型；
 MCP 进程仍保持常驻，其它会话不受影响。多台服务器工具重名时，后端保留先启用的那台，
 避免模型调用歧义。旧会话只有单个 `server` / `tools` 字段时，会自动迁移成一台已启用服务器。
+
+Agent 侧栏的【导入】按钮支持导入 **DSH v4 导出的会话 ZIP**（按当前 DeepSeek Harness
+最新版格式验证；旧版或其他格式不导入）。导入会保留原始用户消息/图片、AI 文本、
+思考、工具调用/结果和上下文注入，用户与回答数量按原始事件逐条保留，不合并/去重；
+没有最终回答的轮次按“已停止/未完成”导入。图片放到 `.cache/dsh_imports/`，会话历史只保存
+`/session-media/...` 引用，翻到对应轮次时才请求图片。DSH 原工作区从会话头 `cwd` 读取并记录；
+WebUI 导入按钮以侧栏当前工作区为目标，导入结果会显示原路径；直接调用 API 且不传
+`workspace_id` 时，才按 `cwd` 匹配已有工作区，匹配不到再回退默认工作区。
+导入同时生成展示历史（原始 append 事件）和模型历史（DSH surface 的 append/replace 折叠
+结果），后者保留原会话的有效上下文长度；图片在发请求前才转成 DataURL。
 发送任务后：
 
 ```text
