@@ -4,11 +4,9 @@
 
 ## 🎬 Agent 演示视频
 
-[![点击播放 Agent 演示视频（27 秒）](https://image.thum.io/get/width/1200/crop/675/https://www.donglouqiaoque.com/git_res/dlqq-llm-agent)](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent)
+![Agent 演示视频（27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
 
-▶ 点击封面播放完整视频（MP4，27 秒）：https://www.donglouqiaoque.com/git_res/dlqq-llm-agent
-
-<video src="https://www.donglouqiaoque.com/git_res/dlqq-llm-agent" controls preload="metadata" playsinline width="100%"></video>
+[点此全屏播放完整视频（MP4，27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
 
 本项目训练出的权重 ｜ [ModelScope 模型仓库](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
