@@ -8,8 +8,6 @@
 
 [▶ 点击播放 Agent 演示视频（MP4，27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
 
-> Typora 支持上面的 `<video>`；Gitee 仓库 README 会过滤 HTML 视频标签，所以同时保留直接播放链接。
-
 本项目训练出的权重 ｜ [ModelScope 模型仓库](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
 一套基于 transformers 的极小语言模型工具链：字符级词表、GPT-2 网络结构、从零训练，
