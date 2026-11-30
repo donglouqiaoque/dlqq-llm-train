@@ -380,12 +380,36 @@
   /* 压缩摘要属于模型实际上下文，不能像普通注入步骤一样完全藏起来。 */
   .agent-turn.collapsed .agent-step.agent-compaction-step { display:block; }
   .agent-turn.collapsed .agent-step.agent-steer-step { display:block; }
-  .agent-steer-step { margin:8px 0 4px; padding:7px 10px; border-left:2px solid #5b8def;
-                      background:#0e1724; border-radius:6px; color:#cfe1ff; font-size:12px;
-                      line-height:1.55; white-space:pre-wrap; word-break:break-word; }
-  .agent-steer-label { color:#7ea6f0; font-size:11px; margin-bottom:3px; }
+  /* 系统提示词/工具定义和工具变更是请求级上下文，折叠轮次也要露出标题；
+     正文仍默认收起，和 DSH 的系统提示词/工具目录行一致。 */
+  .agent-turn.collapsed .agent-step.agent-system-prompt-step,
+  .agent-turn.collapsed .agent-step.agent-tool-definitions-step,
+  .agent-turn.collapsed .agent-step.agent-tool-change-step { display:block; }
+  /* 插话气泡参考 DSH 的用户消息：右对齐、圆角气泡，pending 时显示“注入中”。 */
+  .agent-steer-step { align-self:flex-end; max-width:min(82%, 680px); margin:6px 0 8px;
+                      padding:9px 12px 8px; border:1px solid #2f4f7a;
+                      border-radius:14px 14px 3px 14px;
+                      background:linear-gradient(180deg,#132238,#0e1724);
+                      color:#dceaff; font-size:12.5px; line-height:1.55;
+                      white-space:pre-wrap; word-break:break-word;
+                      box-shadow:0 2px 10px rgba(0,0,0,.18);
+                      animation:agent-steer-in .16s ease-out; }
+  @keyframes agent-steer-in { from { opacity:0; transform:translateY(4px); }
+                             to { opacity:1; transform:none; } }
+  .agent-steer-step.pending { border-style:dashed; opacity:.88; }
+  .agent-steer-head { display:flex; align-items:center; gap:6px; margin-bottom:4px;
+                      color:#8eb6ff; font-size:11px; }
+  .agent-steer-label { font-weight:600; letter-spacing:.02em; }
+  .agent-steer-status { margin-left:auto; color:#7f97b8; font-size:10px; }
+  .agent-steer-step.pending .agent-steer-status::before { content:''; display:inline-block;
+                      width:5px; height:5px; margin-right:4px; border-radius:50%;
+                      background:#69a1ff; animation:agent-steer-pulse 1.1s ease-in-out infinite; }
+  @keyframes agent-steer-pulse { 0%,100% { opacity:.35; } 50% { opacity:1; } }
+  .agent-steer-body { white-space:pre-wrap; }
   .agent-steer-body img { display:block; max-width:min(100%, 520px); max-height:360px;
                           object-fit:contain; margin-top:5px; border-radius:6px; }
+  .agent-steer-time { display:block; margin-top:4px; color:#607995;
+                      font:10px/1.4 Consolas, monospace; text-align:right; }
   .agent-queue-bar { display:flex; flex-direction:column; gap:4px; margin:0 0 6px; }
   .agent-queue-bar[hidden] { display:none; }
   .agent-queue-head { color:#7d92ad; font-size:10px; padding:0 2px; }
@@ -667,6 +691,27 @@
                 font:inherit; font-size:13px; outline:none; }
   .modal-card select:focus { border-color:var(--accent);
                 box-shadow:0 0 0 3px rgba(79,140,255,.2); }
+  .delete-session-card { width:min(520px,100%); border-color:#6e3c47;
+                box-shadow:0 24px 80px rgba(0,0,0,.72), 0 0 0 1px rgba(255,120,130,.08) inset; }
+  .delete-session-warning { margin:4px 0 14px; padding:10px 12px; border-radius:9px;
+                border:1px solid rgba(255,127,139,.35); background:rgba(120,28,40,.18);
+                color:#ffb3b9; font-size:12px; line-height:1.65; }
+  .delete-session-target { display:grid; gap:7px; padding:11px 12px;
+                background:#0b1119; border:1px solid #263546; border-radius:9px; margin-bottom:4px; }
+  .delete-session-target div { display:flex; align-items:baseline; gap:10px; min-width:0; }
+  .delete-session-target span { width:52px; flex:none; color:#8294ae; font-size:12px; }
+  .delete-session-target b { min-width:0; color:#e6edf7; font-size:13px;
+                font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .delete-session-field { display:block; margin-top:12px; }
+  .delete-session-field > span { display:block; margin-bottom:6px; color:#a8b6ca;
+                font-size:12px; }
+  .delete-session-field input { width:100%; }
+  .delete-session-card .modal-actions { margin-top:18px; }
+  .delete-session-card button.danger { border-color:#8a3d49; color:#ffb3b9;
+                background:rgba(120,28,40,.28); }
+  .delete-session-card button.danger:not(:disabled):hover { background:rgba(150,35,48,.38);
+                border-color:#b85361; }
+  .delete-session-card button.danger:disabled { opacity:.42; cursor:not-allowed; }
   .licenses { width:100%; border-collapse:collapse; margin-top:8px; }
   .licenses th, .licenses td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); }
   .licenses th { color:var(--muted); font-weight:600; font-size:12px; }
@@ -1221,6 +1266,62 @@ SOFTWARE.</pre>
   </div>
 </div>
 
+<div id="deleteSessionModal" class="modal-mask" hidden>
+  <div class="modal-card delete-session-card" role="dialog" aria-modal="true"
+       aria-labelledby="deleteSessionTitle">
+    <div class="modal-title" id="deleteSessionTitle">永久删除会话</div>
+    <div class="delete-session-warning">
+      此操作不可恢复。会话历史、工具记录、附件和 DSH 导入媒体都会被永久删除。
+    </div>
+    <div class="delete-session-target">
+      <div><span>工作区</span><b id="deleteSessionWorkspaceName"></b></div>
+      <div><span>会话</span><b id="deleteSessionName"></b></div>
+    </div>
+    <label class="delete-session-field">
+      <span>输入工作区名称</span>
+      <input id="deleteSessionWorkspaceInput" type="text" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <label class="delete-session-field">
+      <span>输入会话名称</span>
+      <input id="deleteSessionNameInput" type="text" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <div class="modal-actions">
+      <button id="deleteSessionCancel" type="button">取消</button>
+      <button id="deleteSessionOk" class="danger" type="button" disabled>永久删除</button>
+    </div>
+  </div>
+</div>
+
+<div id="deleteWorkspaceModal" class="modal-mask" hidden>
+  <div class="modal-card delete-session-card" role="dialog" aria-modal="true"
+       aria-labelledby="deleteWorkspaceTitle">
+    <div class="modal-title" id="deleteWorkspaceTitle">删除工作区</div>
+    <div class="delete-session-warning">
+      工作区会从列表中移除，该工作区下的会话会自动移动到「默认工作区」，不会删除会话。
+    </div>
+    <div class="delete-session-target">
+      <div><span>工作区</span><b id="deleteWorkspaceName"></b></div>
+      <div><span>路径</span><b id="deleteWorkspacePath"></b></div>
+    </div>
+    <label class="delete-session-field">
+      <span>输入工作区名称</span>
+      <input id="deleteWorkspaceInput" type="text" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <label class="delete-session-field">
+      <span>输入工作区路径</span>
+      <input id="deleteWorkspacePathInput" type="text" autocomplete="off"
+             spellcheck="false">
+    </label>
+    <div class="modal-actions">
+      <button id="deleteWorkspaceCancel" type="button">取消</button>
+      <button id="deleteWorkspaceOk" class="danger" type="button" disabled>删除工作区</button>
+    </div>
+  </div>
+</div>
+
 <!-- Agent 输入区的 MCP 浮层：每台服务器独立开关，工具按服务器分别勾选 -->
 <div class="popmenu" id="agentMcpPop" hidden>
   <div class="pophead">MCP 服务器与工具</div>
@@ -1310,6 +1411,41 @@ function bindImageViewer() {
     }
   });
 }
+
+// 模型输出里的链接不能在当前 WebUI 页面里跳转：外部链接新标签打开，
+// 相对/file/未知地址只提示无法跳转，避免进入 404 后浏览器返回时整页重载。
+document.addEventListener('click', e => {
+  const a = e.target && e.target.closest ? e.target.closest('a') : null;
+  if (!a) return;
+  const blocked = a.getAttribute('data-md-link-blocked');
+  if (blocked) {
+    e.preventDefault();
+    toast('无法跳转：' + blocked + '（不是 WebUI 可访问的外部链接）', 6000);
+    return;
+  }
+  if (!a.closest('.md-body')) return;
+  const href = String(a.getAttribute('href') || '').trim();
+  if (!href || href.charAt(0) === '#') return;
+  if (/^https?:/i.test(href)) {
+    if (a.target !== '_blank') {
+      e.preventDefault();
+      window.open(href, '_blank', 'noopener,noreferrer');
+    }
+    return;
+  }
+  if (/^mailto:/i.test(href)) return;
+  e.preventDefault();
+  toast('无法跳转：' + href + '（不是 WebUI 可访问的外部链接）', 6000);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const a = e.target && e.target.closest
+    ? e.target.closest('a[data-md-link-blocked]') : null;
+  if (!a) return;
+  e.preventDefault();
+  toast('无法跳转：' + a.getAttribute('data-md-link-blocked') +
+    '（不是 WebUI 可访问的外部链接）', 6000);
+});
 
 function askChoice(opts = {}) {
   const mask = $('#choiceModal');
@@ -1515,10 +1651,26 @@ function trainReset() {
   }
 }
 
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+const TAB_IDS = new Set(['train', 'chat', 'agent', 'api', 'server', 'env',
+                         'config', 'tool', 'mcp', 'credits']);
+
+function persistActiveTab(tab) {
+  if (!TAB_IDS.has(tab)) return;
+  try { localStorage.setItem('dlqq-active-tab', tab); } catch (e) {}
+  if (location.hash !== '#' + tab) {
+    try { history.replaceState(null, '', '#' + tab); } catch (e) {}
+  }
+}
+
+function activateTab(tab, options) {
+  options = options || {};
+  if (!TAB_IDS.has(tab)) tab = 'train';
+  const b = document.querySelector(`nav button[data-tab="${tab}"]`);
+  if (!b) return;
   document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
   document.querySelectorAll('section').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $('#' + b.dataset.tab).classList.add('on');
+  if (!options.skipPersist) persistActiveTab(tab);
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {
     const kind = b.dataset.tab;
     requestAnimationFrame(() => {
@@ -1536,6 +1688,15 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
       }
     });
   }
+}
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  activateTab(b.dataset.tab);
+});
+
+window.addEventListener('hashchange', () => {
+  const tab = (location.hash || '').replace(/^#/, '');
+  if (TAB_IDS.has(tab)) activateTab(tab, { skipPersist: true });
 });
 
 let CONFIGS = [];
@@ -1807,7 +1968,13 @@ function renderAgentWorkspaces() {
     ren.onclick = e => { e.stopPropagation(); renameWorkspace(w); };
     const del = el('button', '', '删除');
     del.type = 'button';
-    del.onclick = e => { e.stopPropagation(); deleteWorkspace(w); };
+    const isDefaultWorkspace = w.id === DEFAULT_WORKSPACE_ID;
+    del.disabled = isDefaultWorkspace;
+    del.title = isDefaultWorkspace ? '默认工作区不允许删除' : '删除工作区';
+    del.onclick = e => {
+      e.stopPropagation();
+      if (!isDefaultWorkspace) deleteWorkspace(w);
+    };
     acts.appendChild(add);
     acts.appendChild(ren);
     acts.appendChild(del);
@@ -1825,7 +1992,9 @@ function renderAgentWorkspaces() {
         const sr = el('div', 'sessionrow child');
         sr.title = s.title || '新会话';
         const runState = AGENT_STATES.get(s.id);
-        if (runState && runState.running) sr.classList.add('running');
+        if ((runState && (runState.running || runState.backgroundRunning)) || s.running) {
+          sr.classList.add('running');
+        }
         if (s.id === CURRENT_AGENT_SESSION) sr.classList.add('on');
         sr.appendChild(el('span', 't', s.title || '新会话'));
         const sacts = el('span', 'acts');
@@ -1876,12 +2045,22 @@ async function loadSessions() {
     fillSessionSelect('chat');
     fillSessionSelect('agent');
     renderSessionLists();
-    if (!CURRENT_CHAT_SESSION && r.last_chat_session) {
-      await openSession('chat', r.last_chat_session);
+    let savedChat = '';
+    let savedAgent = '';
+    try {
+      savedChat = localStorage.getItem('dlqq-chat-session') || '';
+      savedAgent = localStorage.getItem('dlqq-agent-session') || '';
+    } catch (e) {}
+    if (!CURRENT_CHAT_SESSION) {
+      const preferredChat = SESSIONS.some(s => s.id === savedChat)
+        ? savedChat : r.last_chat_session;
+      if (preferredChat) await openSession('chat', preferredChat);
     }
     const lastAgent = (r.last_agent_session || {})[CURRENT_AGENT_WORKSPACE];
-    if (!CURRENT_AGENT_SESSION && lastAgent) {
-      await openSession('agent', lastAgent);
+    const preferredAgent = SESSIONS.some(s => s.id === savedAgent)
+      ? savedAgent : lastAgent;
+    if (!CURRENT_AGENT_SESSION && preferredAgent) {
+      await openSession('agent', preferredAgent);
     }
   } catch (e) {
     /* 旧后端没有会话接口时不阻塞页面 */
@@ -1927,6 +2106,7 @@ async function openSession(kind, id) {
       state.thinking = data.thinking || 'default';
       state.root = el('div', 'chat-view');
       CURRENT_CHAT_SESSION = state.id;
+      try { localStorage.setItem('dlqq-chat-session', state.id); } catch (e) {}
       chatAttachState(state);
       chatSyncState(state);
       renderChatHistory(state);
@@ -1962,13 +2142,20 @@ async function openSession(kind, id) {
           ? data.mcp_servers.map(String) : [];
         const toolMap = (data.mcp_tools && typeof data.mcp_tools === 'object' &&
                          !Array.isArray(data.mcp_tools)) ? data.mcp_tools : {};
+        const availableMap = (data.mcp_available_tools &&
+                              typeof data.mcp_available_tools === 'object' &&
+                              !Array.isArray(data.mcp_available_tools))
+          ? data.mcp_available_tools : {};
         const ids = new Set([...AGENT_SERVERS.map(s => s.id),
-                             ...enabledIds, ...Object.keys(toolMap)]);
+                             ...enabledIds, ...Object.keys(toolMap),
+                             ...Object.keys(availableMap)]);
         ids.forEach(sid => {
           const names = Array.isArray(toolMap[sid]) ? toolMap[sid].slice() : [];
           state.mcpServers[sid] = {
             enabled: enabledIds.includes(sid),
             tools: names,
+            availableTools: Array.isArray(availableMap[sid])
+              ? availableMap[sid].slice() : undefined,
             initialized: Object.prototype.hasOwnProperty.call(toolMap, sid),
           };
         });
@@ -1977,6 +2164,15 @@ async function openSession(kind, id) {
       state.tools = Array.isArray(data.tools) ? data.tools.slice() : [];
       state.history = data.history || [];
       state.queue = Array.isArray(data.queue) ? data.queue.slice() : [];
+      state.backgroundRunning = !!data.running;
+      if (state.backgroundRunning) {
+        state.status = '后台运行中…';
+        startBackgroundAgentPolling(state);
+        toast('该会话仍在后台运行，完成后会自动刷新', 8000);
+      } else {
+        state.status = '';
+        stopBackgroundAgentPolling(state);
+      }
       state.historyStart = r.history_start ?? 0;
       state.historyTotal = r.history_total ?? state.history.length;
       state.historyHasMore = !!r.history_has_more;
@@ -1984,6 +2180,7 @@ async function openSession(kind, id) {
       state.contextData = null;
       state.root = el('div', 'agent-view');
       CURRENT_AGENT_SESSION = state.id;
+      try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
       if (state.workspaceId && WORKSPACES.some(w => w.id === state.workspaceId)) {
         CURRENT_AGENT_WORKSPACE = state.workspaceId;
       }
@@ -2007,6 +2204,40 @@ async function openSession(kind, id) {
   } finally {
     SESSION_LOADING = false;
   }
+}
+
+function stopBackgroundAgentPolling(state) {
+  if (state && state.backgroundTimer) {
+    clearInterval(state.backgroundTimer);
+    state.backgroundTimer = null;
+  }
+}
+
+function startBackgroundAgentPolling(state) {
+  if (!state || !state.id || state.backgroundTimer) return;
+  state.backgroundTimer = setInterval(async () => {
+    const sid = state.id;
+    try {
+      const r = await api('sessions?id=' + encodeURIComponent(sid) +
+        `&history_page=1&history_turns=${HISTORY_TURNS}`);
+      if (!r.ok || !r.session) return;
+      if (r.session.running) return;
+      stopBackgroundAgentPolling(state);
+      state.backgroundRunning = false;
+      state.status = '';
+      const meta = SESSIONS.find(s => s.id === sid);
+      if (meta) meta.running = false;
+      renderSessionLists();
+      // 后台轮次已落盘：丢弃旧的前端时间线，重新读取最终历史。
+      AGENT_STATES.delete(sid);
+      if (CURRENT_AGENT_SESSION === sid) {
+        await openSession('agent', sid);
+      }
+      toast('后台任务已完成，已刷新会话');
+    } catch (e) {
+      /* 后端断开时保留轮询，下次重试 */
+    }
+  }, 2000);
 }
 
 async function setAgentWorkspace(wid) {
@@ -2125,23 +2356,99 @@ async function renameWorkspace(w) {
   }
 }
 
+function confirmWorkspaceDelete(target) {
+  const mask = $('#deleteWorkspaceModal');
+  if (!mask || !target) return Promise.resolve(false);
+  if (!mask.hidden) return Promise.resolve(false);
+  const nameEl = $('#deleteWorkspaceName');
+  const pathEl = $('#deleteWorkspacePath');
+  const input = $('#deleteWorkspaceInput');
+  const pathInput = $('#deleteWorkspacePathInput');
+  const ok = $('#deleteWorkspaceOk');
+  const cancel = $('#deleteWorkspaceCancel');
+  nameEl.textContent = target.name;
+  pathEl.textContent = target.path || '';
+  input.value = '';
+  pathInput.value = '';
+  ok.disabled = true;
+  mask.hidden = false;
+  const normPath = value => String(value || '').trim()
+    .replace(/[\\/]+/g, '\\').replace(/\\+$/, '').toLowerCase();
+  let resolve;
+  let done = false;
+  const finish = value => {
+    if (done) return;
+    done = true;
+    mask.hidden = true;
+    input.oninput = null;
+    pathInput.oninput = null;
+    input.onkeydown = null;
+    pathInput.onkeydown = null;
+    mask.onclick = null;
+    ok.onclick = null;
+    cancel.onclick = null;
+    resolve(value);
+  };
+  const promise = new Promise(r => { resolve = r; });
+  const check = () => {
+    ok.disabled = !(input.value.trim() === target.name &&
+                    normPath(pathInput.value) === normPath(target.path));
+  };
+  const onKey = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    } else if (event.key === 'Enter' && !ok.disabled) {
+      event.preventDefault();
+      finish(true);
+    }
+  };
+  input.oninput = check;
+  pathInput.oninput = check;
+  input.onkeydown = onKey;
+  pathInput.onkeydown = onKey;
+  mask.onclick = event => { if (event.target === mask) finish(false); };
+  ok.onclick = () => { if (!ok.disabled) finish(true); };
+  cancel.onclick = () => finish(false);
+  setTimeout(() => input.focus(), 0);
+  return promise;
+}
+
 async function deleteWorkspace(w) {
-  if (!confirm(`删除工作区“${w.title || w.path}”？该工作区的会话会保留但不显示。`)) return;
+  if (!w || !w.id) return;
+  if (w.id === DEFAULT_WORKSPACE_ID) {
+    return toast('默认工作区不允许删除');
+  }
+  const pathName = String(w.path || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  const name = String(w.title || '').trim() || pathName || w.id;
+  if (!(await confirmWorkspaceDelete({ name, path: w.path || '' }))) return;
   try {
     const r = await api('workspaces', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete', id: w.id }),
+      body: JSON.stringify({
+        action: 'delete', id: w.id, confirm_name: name,
+        confirm_path: String(w.path || ''),
+      }),
     });
-    if (!r.ok) return toast('默认工作区不能删除，或删除失败');
+    if (!r.ok) return toast(r.error || '删除工作区失败');
     WORKSPACES = r.workspaces || WORKSPACES;
+    if (r.sessions) SESSIONS = r.sessions;
+    const fallbackId = (r.default || {}).id || DEFAULT_WORKSPACE_ID;
+    AGENT_STATES.forEach(state => {
+      if (state.workspaceId === w.id) state.workspaceId = fallbackId;
+    });
     if (CURRENT_AGENT_WORKSPACE === w.id) {
-      CURRENT_AGENT_WORKSPACE = (r.default || {}).id || (WORKSPACES[0] || {}).id || '';
+      CURRENT_AGENT_WORKSPACE = fallbackId;
       CURRENT_AGENT_SESSION = '';
+      AGENT_COLLAPSED.delete(fallbackId);
       agentNewChat();
     }
+    fillSessionSelect('agent');
+    renderAgentWorkspaces();
     renderSessionLists();
+    toast('工作区已删除，会话已移入默认工作区');
   } catch (e) {
-    toast('删除失败');
+    toast('删除工作区失败');
   }
 }
 
@@ -2211,27 +2518,105 @@ async function moveSession(s) {
   }
 }
 
+function sessionDeleteTarget(session) {
+  const title = String((session && session.title) || '新会话').trim() || '新会话';
+  if (!session || session.kind !== 'agent') {
+    return { workspace: '对话', name: title };
+  }
+  const wid = String(session.workspace_id || '');
+  const ws = WORKSPACES.find(w => w.id === wid) || {};
+  const workspace = String(ws.title || ws.path || wid || '未命名工作区').trim()
+                    || '未命名工作区';
+  return { workspace, name: title };
+}
+
+function confirmSessionDelete(target) {
+  const mask = $('#deleteSessionModal');
+  if (!mask || !target) return Promise.resolve(false);
+  if (!mask.hidden) return Promise.resolve(false);
+  const wsName = $('#deleteSessionWorkspaceName');
+  const sessionName = $('#deleteSessionName');
+  const wsInput = $('#deleteSessionWorkspaceInput');
+  const nameInput = $('#deleteSessionNameInput');
+  const ok = $('#deleteSessionOk');
+  const cancel = $('#deleteSessionCancel');
+  wsName.textContent = target.workspace;
+  sessionName.textContent = target.name;
+  wsInput.value = '';
+  nameInput.value = '';
+  ok.disabled = true;
+  mask.hidden = false;
+  const check = () => {
+    ok.disabled = !(wsInput.value.trim() === target.workspace &&
+                    nameInput.value.trim() === target.name);
+  };
+  const onKey = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      finish(false);
+    } else if (event.key === 'Enter') {
+      if (!ok.disabled) {
+        event.preventDefault();
+        finish(true);
+      }
+    }
+  };
+  let done = false;
+  const finish = value => {
+    if (done) return;
+    done = true;
+    mask.hidden = true;
+    wsInput.oninput = null;
+    nameInput.oninput = null;
+    wsInput.onkeydown = null;
+    nameInput.onkeydown = null;
+    mask.onclick = null;
+    ok.onclick = null;
+    cancel.onclick = null;
+    resolve(value);
+  };
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  wsInput.oninput = check;
+  nameInput.oninput = check;
+  wsInput.onkeydown = onKey;
+  nameInput.onkeydown = onKey;
+  mask.onclick = event => { if (event.target === mask) finish(false); };
+  ok.onclick = () => { if (!ok.disabled) finish(true); };
+  cancel.onclick = () => finish(false);
+  setTimeout(() => wsInput.focus(), 0);
+  return promise;
+}
+
 async function deleteSession(id) {
   if (!id) return;
-  if (!confirm('删除这个会话？')) return;
+  const session = SESSIONS.find(s => s.id === id);
+  if (!session) return toast('会话不存在或已被删除');
+  const target = sessionDeleteTarget(session);
+  if (!(await confirmSessionDelete(target))) return;
   const runState = AGENT_STATES.get(id);
-  if (runState) {
-    runState.deleted = true;
-    if (runState.abort) runState.abort.abort();
-    AGENT_STATES.delete(id);
-  }
   const chatState = CHAT_STATES.get(id);
-  if (chatState) {
-    chatState.deleted = true;
-    if (chatState.abort) chatState.abort.abort();
-    CHAT_STATES.delete(id);
-  }
+  // 先中止正在生成的轮次，但不提前删除前端状态；后端确认删除成功后再清理。
+  if (runState && runState.abort) runState.abort.abort();
+  if (chatState && chatState.abort) chatState.abort.abort();
   try {
     const r = await api('sessions/delete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({
+        id,
+        confirm_workspace: target.workspace,
+        confirm_name: target.name,
+      }),
     });
-    if (!r.ok) return toast('删除失败');
+    if (!r.ok) return toast('删除失败：' + (r.error || '确认信息不正确'));
+    if (runState) {
+      runState.deleted = true;
+      AGENT_STATES.delete(id);
+    }
+    if (chatState) {
+      chatState.deleted = true;
+      CHAT_STATES.delete(id);
+    }
     SESSIONS = r.sessions || SESSIONS.filter(s => s.id !== id);
     const wasChat = CURRENT_CHAT_SESSION === id;
     const wasAgent = CURRENT_AGENT_SESSION === id;
@@ -2248,7 +2633,7 @@ async function deleteSession(id) {
     renderSessionLists();
     if (wasChat) newChatSession();
     if (wasAgent) agentNewChat();
-    toast('会话已删除');
+    toast('会话已永久删除');
   } catch (e) {
     toast('删除失败');
   }
@@ -2693,7 +3078,7 @@ function composerState(kind) {
 
 function composerRunning(kind) {
   const state = composerState(kind);
-  if (state && (state.running || state.starting)) return true;
+  if (state && (state.running || state.starting || state.backgroundRunning)) return true;
   return kind === 'chat' && !!chatAbort;
 }
 
@@ -2772,7 +3157,19 @@ function renderComposerPrimary(kind) {
 
 function composerPrimaryAction(kind) {
   const state = composerState(kind);
-  if (state && (state.running || state.starting)) {
+  if (state && (state.running || state.starting || state.backgroundRunning)) {
+    // 客户端断开 SSE 不再等同于停止；显式停止必须通知后端取消运行中的轮次。
+    if (kind === 'agent' && state.id) {
+      fetch(`/api/agent/stop?t=${TOKEN}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: state.id }),
+      }).catch(() => {});
+      if (state.backgroundRunning && !state.abort) {
+        state.status = '正在停止后台任务…';
+        toast('正在停止后台任务…');
+        return;
+      }
+    }
     if (state.abort) state.abort.abort();
     else if (kind === 'chat' && chatAbort) chatAbort.abort();
     else if (kind === 'agent' && AGENT_ABORT) AGENT_ABORT.abort();
@@ -2968,14 +3365,91 @@ async function agentEnsureServerToolsInState(state, serverId) {
     mcp[serverId] = entry;
   }
   const names = tools.map(t => t.name).filter(Boolean);
+  const oldAvailable = Array.isArray(entry.availableTools)
+    ? entry.availableTools.slice() : null;
   if (!entry.initialized) {
     entry.tools = names.slice();
     entry.initialized = true;
   } else {
     const available = new Set(names);
-    entry.tools = (entry.tools || []).filter(name => available.has(name));
+    const selected = (entry.tools || []).filter(name => available.has(name));
+    // 服务器重连/刷新后新增的工具默认勾选，保证 Agent 能立即看到并使用；
+    // 移除的工具从勾选中删掉。
+    if (oldAvailable) {
+      names.forEach(name => {
+        if (!oldAvailable.includes(name) && !selected.includes(name)) {
+          selected.push(name);
+        }
+      });
+    }
+    entry.tools = selected;
   }
+  entry.availableTools = names;
   return tools;
+}
+
+// MCP 重连/刷新后同步 Agent 侧缓存、工具勾选和工具来源面板。
+function syncAgentServerToolState(serverId, tools, oldTools) {
+  if (!serverId || !Array.isArray(tools)) return;
+  const names = tools.map(t => t.name).filter(Boolean);
+  const oldNames = Array.isArray(oldTools)
+    ? oldTools.map(t => t && t.name).filter(Boolean) : null;
+  let changed = false;
+  AGENT_STATES.forEach(state => {
+    const mcp = state.mcpServers || {};
+    const entry = mcp[serverId];
+    if (!entry) return;
+    const previousAvailable = Array.isArray(entry.availableTools)
+      ? entry.availableTools.slice() : oldNames;
+    const available = new Set(names);
+    let selected = (entry.tools || []).filter(name => available.has(name));
+    if (!entry.initialized) {
+      selected = names.slice();
+      entry.initialized = true;
+    } else if (previousAvailable) {
+      names.forEach(name => {
+        if (!previousAvailable.includes(name) && !selected.includes(name)) {
+          selected.push(name);
+        }
+      });
+    }
+    if (selected.length !== (entry.tools || []).length ||
+        selected.some((name, i) => name !== (entry.tools || [])[i])) {
+      changed = true;
+    }
+    entry.tools = selected;
+    entry.availableTools = names;
+  });
+  const state = composerState('agent');
+  if (state) {
+    fillAgentMcpToolSource();
+    renderAgentMcpServers();
+    renderAgentMcpButton();
+    if (AGENT_TOOL_SERVER === serverId) loadAgentTools(serverId);
+    renderAgentTools();
+    updateAgentContextMeter();
+    if (changed) saveAgentState(state).catch(() => {});
+  }
+  if (MCP_EDIT_ID === serverId) mcpApplyStatus(serverId);
+}
+
+async function applyMcpStatusEvent(data) {
+  if (!data || !data.server_id) return;
+  const sid = data.server_id;
+  const old = MCP_STATUS[sid] || {};
+  const oldTools = Array.isArray(old.tools) ? old.tools : null;
+  const next = Object.assign({}, old);
+  ['ok', 'state', 'tools', 'error', 'attempts', 'last_error'].forEach(key => {
+    if (key in data) next[key] = data[key];
+  });
+  MCP_STATUS[sid] = next;
+  if (Array.isArray(data.tools)) {
+    syncAgentServerToolState(sid, data.tools, oldTools);
+  }
+  if (MCP_EDIT_ID === sid) mcpApplyStatus(sid);
+  if (!AGENT_SERVERS.some(s => s.id === sid)) {
+    await loadAgentConfigs();
+  }
 }
 
 async function agentRefreshMcpFromState(state) {
@@ -3295,19 +3769,22 @@ async function detectMcpServers() {
 
 async function restartMcpServer() {
   if (!MCP_EDIT_ID) return toast('先选择一个已保存的 MCP 服务器');
+  const sid = MCP_EDIT_ID;
   $('#mcpTestState').textContent = '重连中…';
   try {
     const r = await api('mcp/restart', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: MCP_EDIT_ID }),
+      body: JSON.stringify({ id: sid }),
     });
     if (!r.ok) {
       $('#mcpTestState').textContent = '重连失败：' + (r.error || '未知错误');
       return;
     }
-    MCP_STATUS[MCP_EDIT_ID] = { ok: true, state: 'connected',
-                                tools: r.tools || [], error: '' };
-    mcpApplyStatus(MCP_EDIT_ID);
+    const oldTools = (MCP_STATUS[sid] || {}).tools;
+    MCP_STATUS[sid] = { ok: true, state: 'connected',
+                        tools: r.tools || [], error: '' };
+    mcpApplyStatus(sid);
+    syncAgentServerToolState(sid, r.tools || [], oldTools);
     await loadAgentConfigs();
   } catch (e) {
     $('#mcpTestState').textContent = '重连失败：' + e.message;
@@ -3368,7 +3845,11 @@ async function testMcpConfig() {
     mcpRenderTools(MCP_TOOLS);
     $('#mcpTestState').textContent = `已连接 · ${MCP_TOOLS.length} 个工具`;
     if (MCP_EDIT_ID) {
-      MCP_STATUS[MCP_EDIT_ID] = { ok: true, tools: MCP_TOOLS, error: '' };
+      const oldTools = (MCP_STATUS[MCP_EDIT_ID] || {}).tools;
+      MCP_STATUS[MCP_EDIT_ID] = { ok: true, state: 'connected',
+                                  tools: MCP_TOOLS, error: '' };
+      syncAgentServerToolState(MCP_EDIT_ID, MCP_TOOLS, oldTools);
+      await loadAgentConfigs();
     }
   } catch (e) {
     $('#mcpTestState').textContent = '失败：' + e.message;
@@ -4179,8 +4660,11 @@ function agentToolStatus(card, status) {
 // 上下文注入行：顶部显示本轮 Agent 请求注入的系统提示词、工具、AGENTS.md、工作区、时间等。
 function agentInjectCard(item) {
   const compaction = item.kind === 'compaction';
+  const kindClass = item.kind === 'system_prompt' ? ' agent-system-prompt-step'
+    : item.kind === 'tool_definitions' ? ' agent-tool-definitions-step'
+      : item.kind === 'tools' ? ' agent-tool-change-step' : '';
   const details = el('details', 'agent-step agent-inject-step' +
-    (compaction ? ' agent-compaction-step' : ''));
+    (compaction ? ' agent-compaction-step' : '') + kindClass);
   // DSH 的 compaction marker 默认折叠；摘要正文展开后按 Markdown 显示。
   details.open = false;
   const ts = item.ts || nowStamp();
@@ -4193,6 +4677,15 @@ function agentInjectCard(item) {
   if (compaction) {
     mark = '🗜️';
     label = '上下文压缩';
+  } else if (item.kind === 'system_prompt') {
+    mark = '📄';
+    label = '上下文注入 · 系统提示词';
+  } else if (item.kind === 'tool_definitions') {
+    mark = '🧰';
+    label = '上下文注入 · 工具定义';
+  } else if (item.kind === 'tools') {
+    mark = '🧰';
+    label = '上下文注入 · 工具变更';
   }
   filter.appendChild(el('span', 'agent-step-icon', mark));
   filter.appendChild(el('span', 'agent-step-label', label));
@@ -4235,20 +4728,47 @@ function agentRenderInjections(out, items) {
   });
 }
 
-function agentSteerStep(out, content, ts) {
+function agentSteerStep(out, content, ts, pending) {
   if (!out || !out.flow) return null;
-  const wrap = el('div', 'agent-step agent-steer-step');
-  wrap.dataset.ts = ts || nowStamp();
+  const wrap = el('div', 'agent-step agent-steer-step' + (pending ? ' pending' : ''));
+  const stamp = ts || nowStamp();
+  wrap.dataset.ts = stamp;
   wrap._content = content;
-  const label = el('div', 'agent-steer-label', '用户插话');
+  const head = el('div', 'agent-steer-head');
+  head.appendChild(el('span', 'agent-steer-label', '插话'));
+  const status = el('span', 'agent-steer-status',
+    pending ? '注入中…' : '已注入');
+  head.appendChild(status);
+  wrap.appendChild(head);
   const body = el('div', 'agent-steer-body');
   const parts = contentParts(content);
   if (parts.text) body.appendChild(el('span', '', parts.text));
   appendMessageImages(body, parts.images);
-  wrap.appendChild(label);
   wrap.appendChild(body);
+  wrap.appendChild(el('div', 'agent-steer-time', stamp));
   out.flow.appendChild(wrap);
   return wrap;
+}
+
+function agentMarkSteerDelivered(wrap, ts) {
+  if (!wrap) return;
+  wrap.classList.remove('pending');
+  if (ts) {
+    wrap.dataset.ts = ts;
+    const time = wrap.querySelector('.agent-steer-time');
+    if (time) time.textContent = ts;
+  }
+  const status = wrap.querySelector('.agent-steer-status');
+  if (status) status.textContent = '已注入';
+}
+
+function agentFindPendingSteer(out, data) {
+  if (!out || !out.flow) return null;
+  const bubbles = [...out.flow.querySelectorAll('.agent-steer-step.pending')];
+  const ts = String(data.ts || '');
+  const content = data.content;
+  return bubbles.find(wrap => (ts && wrap.dataset.ts === ts) ||
+    (contentParts(wrap._content).text === contentParts(content).text)) || null;
 }
 
 // 把实时时间线序列化到 assistant 历史项里，只供 UI 重开时重建，不参与模型上下文。
@@ -4281,7 +4801,10 @@ function agentCollectSteps(out) {
       const raw = node.dataset.raw || '';
       if (raw) steps.push({ type: 'answer', raw, ts: node.dataset.time || '' });
     } else if (node.classList.contains('agent-steer-step')) {
-      steps.push({ type: 'user', content: node._content || '', ts: node.dataset.ts || '' });
+      // pending 插话还没进入模型上下文；等 SSE steer 确认后再写入可恢复步骤。
+      if (!node.classList.contains('pending')) {
+        steps.push({ type: 'user', content: node._content || '', ts: node.dataset.ts || '' });
+      }
     }
   });
   return steps;
@@ -4456,6 +4979,7 @@ function agentEnsureState(id) {
     state = {
       id, history: [], contextData: null, usage: null, sessionUsage: null,
       root: null, abort: null, running: false, loaded: false, status: '',
+      backgroundRunning: false, backgroundTimer: null,
       workspaceId: '', model: '', server: '', mcpEnabled: true, tools: [],
       mcpServers: {}, mcpInitialized: false,
       thinking: 'default',
@@ -4617,7 +5141,7 @@ function enqueueAgentMessage(state, text) {
 
 function agentKickQueue(state) {
   if (!state || CURRENT_AGENT_SESSION !== state.id ||
-      state.running || state.starting) return;
+      state.running || state.starting || state.backgroundRunning) return;
   if (!$('#agentModel') || !$('#agentModel').value) return;
   const first = agentQueued(state)[0];
   if (!first) return;
@@ -4673,11 +5197,15 @@ async function saveAgentState(state) {
   const enabledServers = Object.keys(mcp).filter(sid =>
     mcp[sid] && mcp[sid].enabled && AGENT_SERVERS.some(s => s.id === sid));
   const mcpTools = {};
+  const mcpAvailableTools = {};
   Object.keys(mcp).forEach(sid => {
     const entry = mcp[sid] || {};
     const tools = entry.tools || [];
     // 只保存已初始化的工具选择：空数组表示“启用但一个都没选”，未初始化则留空让下次默认全选。
     if (entry.initialized || tools.length) mcpTools[sid] = tools.slice();
+    if (Array.isArray(entry.availableTools)) {
+      mcpAvailableTools[sid] = entry.availableTools.slice();
+    }
   });
   const flatTools = [];
   enabledServers.forEach(sid => {
@@ -4687,34 +5215,54 @@ async function saveAgentState(state) {
   });
   state.server = enabledServers[0] || '';
   state.tools = flatTools;
+  const payload = (history, queue) => ({
+    id: state.id,
+    kind: 'agent',
+    workspace_id: state.workspaceId || CURRENT_AGENT_WORKSPACE,
+    history,
+    history_start: state.historyStart,
+    queue,
+    model: state.model || '',
+    server: state.server,
+    servers: enabledServers,
+    tools: flatTools,
+    mcp_enabled: state.mcpEnabled !== false,
+    mcp_servers: enabledServers,
+    mcp_tools: mcpTools,
+    mcp_available_tools: mcpAvailableTools,
+    thinking: state.thinking || 'default',
+  });
+  const post = async (history, queue) => api('sessions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload(history, queue)),
+  });
+  const stripSteps = list => (Array.isArray(list) ? list.map(m => {
+    if (!m || typeof m !== 'object') return m;
+    const copy = { ...m };
+    delete copy.steps;
+    return copy;
+  }) : []);
+  let r = null;
   try {
-    const r = await api('sessions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: state.id,
-        kind: 'agent',
-        workspace_id: state.workspaceId || CURRENT_AGENT_WORKSPACE,
-        history: state.history,
-        history_start: state.historyStart,
-        queue: agentQueued(state),
-        model: state.model || '',
-        server: state.server,
-        servers: enabledServers,
-        tools: flatTools,
-        mcp_enabled: state.mcpEnabled !== false,
-        mcp_servers: enabledServers,
-        mcp_tools: mcpTools,
-        thinking: state.thinking || 'default',
-      }),
-    });
+    r = await post(state.history, agentQueued(state));
+  } catch (e) {
+    console.error('Agent 会话保存失败，准备去掉 UI steps 重试', e);
+  }
+  if (!r || !Array.isArray(r.sessions)) {
+    // 某些历史步骤里可能残留不可序列化/DOM 引用；会话本身必须保住。
+    try {
+      r = await post(stripSteps(state.history), []);
+    } catch (e) {
+      console.error('Agent 会话保存失败', e);
+    }
+  }
+  if (r) {
     if (r.sessions) mergeSessionList(r.sessions);
     if (r.workspaces) WORKSPACES = r.workspaces;
     if (r.session && r.session.title) state.title = r.session.title;
     if (CURRENT_AGENT_SESSION === state.id && state.title) {
       $('#agentSessionTitle').textContent = state.title;
     }
-  } catch (e) {
-    /* 后台会话保存失败不应影响其他正在运行的会话 */
   }
   renderAgentWorkspaces();
 }
@@ -4722,6 +5270,7 @@ async function saveAgentState(state) {
 function agentShowState(state) {
   if (!state) return;
   CURRENT_AGENT_SESSION = state.id;
+  try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
   if (state.workspaceId) CURRENT_AGENT_WORKSPACE = state.workspaceId;
   const meta = SESSIONS.find(s => s.id === state.id);
   if (meta && meta.title) state.title = meta.title;
@@ -4837,12 +5386,23 @@ async function loadAgentTools(serverId) {
   const mcp = state ? agentEnsureMcpState(state) : {};
   const entry = mcp[serverId];
   if (entry) {
+    const oldAvailable = Array.isArray(entry.availableTools)
+      ? entry.availableTools.slice() : null;
     if (!entry.initialized) {
       entry.tools = tools.map(t => t.name).filter(Boolean);
       entry.initialized = true;
+    } else {
+      const available = new Set(tools.map(t => t.name));
+      const selected = (entry.tools || []).filter(name => available.has(name));
+      if (oldAvailable) {
+        tools.forEach(t => {
+          if (t.name && !oldAvailable.includes(t.name) &&
+              !selected.includes(t.name)) selected.push(t.name);
+        });
+      }
+      entry.tools = selected;
     }
-    const available = new Set(tools.map(t => t.name));
-    entry.tools = (entry.tools || []).filter(name => available.has(name));
+    entry.availableTools = tools.map(t => t.name).filter(Boolean);
     AGENT_SELECTED_TOOLS = new Set(entry.tools);
   } else {
     AGENT_SELECTED_TOOLS = new Set(tools.map(t => t.name));
@@ -4937,6 +5497,8 @@ function agentNewChat(wid) {
       state.mcpServers[sid] = {
         enabled: !!entry.enabled,
         tools: (entry.tools || []).slice(),
+        availableTools: Array.isArray(entry.availableTools)
+          ? entry.availableTools.slice() : undefined,
         initialized: !!entry.initialized,
       };
     });
@@ -4968,6 +5530,7 @@ function agentNewChat(wid) {
   renderConversationRail('agent');
   scrollConversationToBottom('agent');
   agentRefreshMcpFromState(state).catch(() => {});
+  // 新会话不在这里保存空壳；按现有逻辑，等第一条消息发送后再保存。
 }
 
 function ensureAgentComposerState() {
@@ -4982,7 +5545,9 @@ function ensureAgentComposerState() {
 async function agentCompact() {
   if (!CURRENT_AGENT_SESSION) return toast('当前会话还没有可压缩的历史');
   const state = agentEnsureState(CURRENT_AGENT_SESSION);
-  if (state && (state.running || state.starting)) return toast('该会话正在执行，请先停止');
+  if (state && (state.running || state.starting || state.backgroundRunning)) {
+    return toast('该会话正在执行，请先停止');
+  }
   const model = $('#agentModel').value;
   if (!model) return toast('请先选择模型');
   const mcpOn = $('#agentMcpEnabled') ? $('#agentMcpEnabled').checked : true;
@@ -5033,14 +5598,23 @@ async function agentCompact() {
         }
       } catch (e) {}
     });
-    if (injectItems.length && state && CURRENT_AGENT_SESSION === state.id) {
+    const compactItems = injectItems.length ? injectItems : (compacted ? [{
+      kind: 'compaction',
+      label: 'Context compaction',
+      content: '（本次手动压缩没有返回摘要，已按工具结果/历史裁剪完成。）',
+      tag: '手动压缩',
+      available: false,
+      items: 0,
+      tokens: 0,
+    }] : []);
+    if (compactItems.length && state && CURRENT_AGENT_SESSION === state.id) {
       // 手动压缩没有正在运行的轮次：单独留一个可展开的压缩摘要轮次，
       // 这样刷新后也能看到实际注入模型上下文的 checkpoint 文本。
       const index = state.historyStart + state.history.length;
       const out = agentMsg('assistant', '', nowStamp(), index);
       out.turn.classList.remove('running');
       out.title.textContent = '上下文压缩';
-      agentRenderInjections(out, injectItems);
+      agentRenderInjections(out, compactItems);
       const steps = (() => {
         try { return agentCollectSteps(out); } catch (e) { return []; }
       })();
@@ -5098,6 +5672,7 @@ async function agentSend(options) {
   if (!CURRENT_AGENT_SESSION) CURRENT_AGENT_SESSION = newSessionId();
   const state = agentEnsureState(CURRENT_AGENT_SESSION);
   if (!state) return;
+  try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
   if (imageDraft('agent').length && !modelHasImages('agent')) {
     return toast('当前模型未声明图片输入');
   }
@@ -5111,8 +5686,15 @@ async function agentSend(options) {
       const steerContent = userMessageContent(text, 'agent');
       if (!steerContent) return;
       const ts = nowStamp();
+      const pendingSteer = state.turnOut
+        ? agentSteerStep(state.turnOut, steerContent, ts, true)
+        : null;
+      if (pendingSteer && CURRENT_AGENT_SESSION === state.id) {
+        agentScrollIf(true);
+      }
       const accepted = await agentPostSteer(state, steerContent, ts);
       if (!accepted) {
+        if (pendingSteer) pendingSteer.remove();
         enqueueAgentMessage(state, text);
         $('#agentInput').value = '';
         $('#agentInput').style.height = 'auto';
@@ -5135,8 +5717,13 @@ async function agentSend(options) {
   if (imageDraft('agent').length && !modelHasImages('agent')) {
     return toast('当前模型未声明图片输入');
   }
+  if (state.backgroundRunning) {
+    return toast('该会话仍在后台运行，请等待完成或点击停止');
+  }
   const enabledServers = mcpOn ? agentMcpEnabledServers(state) : [];
   const selectedTools = mcpOn ? agentSelectedTools(state) : [];
+  state.backgroundRunning = false;
+  stopBackgroundAgentPolling(state);
   state.starting = true;
   renderComposerPrimary('agent');
   state.loaded = true;
@@ -5187,6 +5774,12 @@ async function agentSend(options) {
   agentSetStatus(state, '');
   agentRefreshControls(state);
   renderAgentSessions();
+  // 第一条用户消息一进 history 就落盘：新会话此前没有 session 文件，若等模型
+  // 回答完再保存，生成中刷新/关闭页面会让会话整个消失。已有会话不重复
+  // 预保存，避免大会话在首 token 前多写一次几十 MB 的文件。
+  if (!SESSIONS.some(s => s.id === state.id)) {
+    await saveAgentState(state);
+  }
   let acc = '';
   const cards = [];
   let activeTool = '';
@@ -5258,7 +5851,9 @@ async function agentSend(options) {
           agentScrollIf(stick);
         } else if (ev[1] === 'steer') {
           flushAgentAnswers(out);
-          agentSteerStep(out, data.content || '', data.ts || '');
+          const pendingSteer = agentFindPendingSteer(out, data);
+          if (pendingSteer) agentMarkSteerDelivered(pendingSteer, data.ts || '');
+          else agentSteerStep(out, data.content || '', data.ts || '');
           agentScrollIf(stick);
         } else if (ev[1] === 'context') {
           state.contextData = data;
@@ -6204,6 +6799,9 @@ function bindEvents() {
   es.addEventListener('server-embedding', e => {
     srvEmbed(JSON.parse(e.data));
   });
+  es.addEventListener('mcp-status', e => {
+    try { applyMcpStatusEvent(JSON.parse(e.data)); } catch (err) { /* 状态刷新不阻断其它事件 */ }
+  });
   es.addEventListener('env-log', e => {
     const d = JSON.parse(e.data);
     const box = $('#envLog');
@@ -6389,6 +6987,7 @@ function chatApplyStateOptions(state) {
 function chatShowState(state) {
   if (!state) return;
   CURRENT_CHAT_SESSION = state.id;
+  try { localStorage.setItem('dlqq-chat-session', state.id); } catch (e) {}
   const meta = SESSIONS.find(s => s.id === state.id);
   if (meta && meta.title) state.title = meta.title;
   chatAttachState(state);
@@ -7288,6 +7887,14 @@ async function startupDetect() {
   await loadMcpConfigs();
   await loadModels();
   await loadSessions();
+  // 恢复上次的页签/会话：链接跳转返回、浏览器刷新或重新打开页面后，
+  // 不应该重新落回训练页并丢掉 Agent 视图。
+  let savedTab = (location.hash || '').replace(/^#/, '');
+  if (!TAB_IDS.has(savedTab)) {
+    try { savedTab = localStorage.getItem('dlqq-active-tab') || 'train'; } catch (e) { savedTab = 'train'; }
+  }
+  activateTab(savedTab, { skipPersist: true });
+  persistActiveTab(savedTab);
   renderSignList();           // 签名页：列出所有标准模型目录及其签名状态
   await syncState();          // 先进来同步一次：训练/服务还在跑就把按钮和状态点亮
   await backfillTrainLog();   // 再把之前的训练日志补回来

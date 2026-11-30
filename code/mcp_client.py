@@ -100,6 +100,13 @@ class MCPClient:
         self._request("tools/list", {}, timeout=timeout)
         return True
 
+    def take_notifications(self):
+        """取走服务端主动通知（如 tools/list_changed），由监控线程消费。"""
+        with self._lock:
+            items = list(self._notifications)
+            self._notifications.clear()
+        return items
+
     def close(self):
         self._closed = True
 
@@ -307,9 +314,17 @@ class HttpMCPClient(MCPClient):
         if not isinstance(obj, dict):
             raise MCPError("MCP HTTP 响应为空")
         if "_sse_events" in obj:
+            found = None
             for item in obj["_sse_events"]:
                 if item.get("id") == mid:
-                    return item
+                    found = item
+                    continue
+                # Streamable HTTP 可能把 notifications/tools/list_changed 等
+                # 服务端通知夹在同一条 SSE 流里；留给监控线程处理。
+                if isinstance(item, dict) and item.get("method") and "id" not in item:
+                    self._notifications.append(item)
+            if found is not None:
+                return found
             raise MCPError("MCP SSE 中没有对应响应")
         return obj
 

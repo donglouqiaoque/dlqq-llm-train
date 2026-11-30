@@ -117,6 +117,33 @@
     });
   }
 
+  // 模型输出里的链接：真正的外部地址在新标签打开，避免离开正在运行的
+  // WebUI；相对路径、file:// 或其它 WebUI 无法提供的地址标记为不可跳转，
+  // 点击时由页面提示，而不是让浏览器进入一个 404 页面。
+  function prepareLinks(root) {
+    var links = root.querySelectorAll("a[href]");
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      var href = String(a.getAttribute("href") || "").trim();
+      if (!href || href.charAt(0) === "#") continue;
+      var external = /^(https?:|mailto:)/i.test(href);
+      if (!external) {
+        a.removeAttribute("href");
+        a.setAttribute("data-md-link-blocked", href);
+        a.setAttribute("role", "link");
+        a.setAttribute("tabindex", "0");
+        a.setAttribute("title", "无法在 WebUI 内打开：" + href);
+        a.classList.add("md-link-blocked");
+        continue;
+      }
+      if (/^https?:/i.test(href)) {
+        a.setAttribute("target", "_blank");
+        a.setAttribute("rel", "noopener noreferrer");
+        a.setAttribute("title", "在新标签页打开外部链接");
+      }
+    }
+  }
+
   function renderMarkdown(target, text, opts) {
     if (!target) return;
     if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
@@ -140,6 +167,7 @@
     }
     target.classList.add("md-body");
     target.innerHTML = html;
+    prepareLinks(target);
     if (opts && opts.streaming) demoteMath(target);
     else hydrateMath(target);
   }

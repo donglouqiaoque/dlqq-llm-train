@@ -12,12 +12,12 @@ model/*
 model/**/checkpoint*
 # 语料目录：保留目录本身，语料内容不进版本库
 res/*
-# 忽略快捷方式（快捷方式不通用）
-*.lnk
-# 忽略Python运行环境（Python运行环境在Release包中提供，仓库里面不包含）
-.runtime/python
-# 忽略测试工作区文件
-.runtime/default_workspace
+# 忽略运行时目录
+.runtime/*
+# 不忽略启动脚本
+!.runtime/start.bat
+# 不忽略logo
+!.runtime/logo.*
 #-------------------------
 
 #----------排除区----------

@@ -2,6 +2,12 @@
 
 [中文](README.md) ｜ **English**
 
+## 🎬 Agent demo
+
+<video src="https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4" controls></video>
+
+[▶ Play the Agent demo (MP4, 27 s)](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
+
 Weights trained by this project ｜ [ModelScope model hub](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
 A minimal language-model toolchain built on transformers: character-level vocabulary, GPT-2
@@ -889,11 +895,13 @@ to verify the connection and inspect tool names. The WebUI also detects saved MC
 startup and stores the result in `.cache\mcp_status.json`; **Detect all** in the MCP tab re-runs it.
 Configured STDIO MCP processes start with the WebUI and stay resident instead of exiting after each
 conversation; a config change restarts that process, and WebUI exit closes them all.
-MCP connections recover automatically: after a STDIO process exit or an HTTP connection loss,
-the WebUI reconnects with a 500 ms initial delay and 30 s maximum exponential backoff, at most
-10 consecutive attempts. During an outage tools stay listed but calls return a clear error;
-after reconnecting the tool list is fetched again. After the attempt limit the connection is
-marked failed and automatic retry stops; use **Reconnect** on the MCP tab to retry manually.
+MCP connections recover automatically: after a STDIO process exit or a failed HTTP ping, the
+WebUI reconnects in the background immediately instead of waiting for the next tool call. Retries
+use a 500 ms → 30 s exponential backoff but never stop permanently. A successful reconnect
+immediately re-fetches the tool list; the MCP tab and Agent tool list refresh together, and a
+running server's `notifications/tools/list_changed` also triggers an immediate refresh. New tools
+are selected by default, and removed tools are dropped from the selection. When the tool catalog
+changes, the next request receives a context block listing added/removed/current tools.
 Non-idempotent tool calls that were already dispatched are never replayed automatically.
 
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
@@ -916,7 +924,8 @@ page reload). When the master switch or a specific server is off, that server's 
 sent to the model, while MCP processes stay resident and other sessions are unaffected. If two
 enabled servers expose the same tool name, the backend keeps the first enabled server to avoid
 ambiguous calls. Old sessions that only have the single `server` / `tools` fields are migrated to
-one enabled server automatically.
+one enabled server automatically. A new session is not saved as an empty shell; after the first
+message is sent it is persisted immediately and survives a reload, workspace switch, or restart.
 
 The Agent sidebar's **Import** button imports a **DSH v4 session ZIP** exported by the current
 DeepSeek Harness (validated against its latest format; older or other formats are rejected). The
@@ -946,8 +955,10 @@ from that path on its first request.
 Execution is shown as a flat Agent timeline rather than nested bubbles: the turn header shows
 status and elapsed time, and the current step status (for example "calling …" or "… done,
 continuing…") sits immediately after "Running · N s". All **context-injection / reasoning /
-tool-call** rows are collapsed by default while answers and fatal errors that would end the turn
-(for example a model request timeout or max-token truncation) remain visible. Every reasoning row,
+tool-call** rows are collapsed by default, but the headers of system-prompt, tool-definition,
+tool-change, compaction-summary and steering rows stay visible (bodies expand on click), while
+answers and fatal errors that would end the turn (for example a model request timeout or
+max-token truncation) remain visible. Every reasoning row,
 answer, and tool call carries a local-system `YYYY-MM-DD HH:mm:ss.SSS` timestamp. Clicking the
 header expands the history, and each arguments/result block expands on its own. When the turn is
 finished, stopped, or failed, the step status is cleared and no separate "done" text remains in
@@ -970,13 +981,22 @@ reasoning. The first thinking option, `Default`, sends no thinking parameter; on
 disables thinking. DeepSeek thinks by default, so selecting
 "off" explicitly sends `thinking: {"type": "disabled"}`; the remaining levels send
 `thinking: enabled` plus the matching `reasoning_effort` instead of merely omitting the parameter.
-**Context-injection** rows appear only when
-this turn actually appends context messages: the first-request `AGENTS.md` / `CLAUDE.md` baseline,
-runtime-context snapshot and clock snapshot, or later replacement snapshots when instructions,
-workspace facts or the clock change. If nothing changed, no injection group appears. The `system`
-prompt and `tools` are request parameters sent on every call, not re-injection, so they are not
-shown as injection rows. Expanding an injection card shows the appended content, tagged “first
-injection / updated / new snapshot”.
+**Context-injection** rows appear on the first request or when this turn actually appends context:
+the full `system` prompt and `tools` definitions are shown on the first request, together with the
+`AGENTS.md` / `CLAUDE.md` baseline, runtime-context snapshot, clock snapshot and tool-catalog
+additions/removals. Later rows appear only when instructions, workspace facts, the clock or the tool
+catalog change; unchanged requests do not repeat them. The system prompt and tool definitions use
+content hashes and appear only on the first request or when their content changes. Expanding a card
+shows the appended content, tagged “first injection / updated / new snapshot”. Manual and automatic
+compaction both render a collapsible “Context compacted” card with the full summary (Markdown),
+collapsed by default; when no summary is available it states that trimming completed instead.
+Sending a steering message immediately renders a right-aligned steering bubble; the backend marks it
+as injected when the step boundary claims it.
+External `http(s)` links in model output open in a new tab; relative paths, `file://` URLs or
+addresses the WebUI cannot serve only show a “cannot open link” notice instead of navigating the
+current page to a 404. The page remembers the active tab and session, and refreshing or closing the
+browser does not stop a running Agent turn: the backend keeps executing and persists the result, so
+reopening the page shows it. Only the Stop button explicitly cancels a running turn.
 Embedding models and local character-level models are not listed in Agent; local character-level
 models do not support the thinking level. The bridge continues to forward client-provided `tools`
 to the model as before; it does not execute MCP tools inside the bridge.
@@ -1006,6 +1026,14 @@ Agent workspaces live in `.cache/workspaces.json`. Hovering a workspace row lets
 delete it, or create a session directly in it. When adding a workspace you can type an absolute
 path or press **Browse…** to open the native directory picker.
 
+Deleting a session opens an irreversible confirmation dialog. It requires the exact workspace
+name and session name before the **Permanently delete** button becomes available; the backend
+validates the same two names again.
+
+Workspace rows can be renamed or deleted. The default workspace cannot be deleted; deleting any
+other workspace requires typing its exact name and path in a custom dialog, and its sessions are
+moved into the default workspace.
+
 Chat and Agent sessions can run concurrently: switching sessions does not abort an in-flight
 stream, background turns continue receiving tokens and save their own history, usage and model
 state, and running rows show a blinking dot in the session list. A single session allows only one
@@ -1027,13 +1055,17 @@ log and appends the new user message, so prompt cache reuse is not broken by dro
 messages. The first request injects the workspace-instruction baseline (`AGENTS.md` /
 `CLAUDE.md` from the workspace root, bounded in size) and a runtime-context snapshot (absolute
 workspace path, process CWD, time zone). Later requests **compare before appending**, following
-DSH: changed instruction files append a replacement user message, changed runtime facts append a
+DSH: changed instruction files append a user message that supersedes the earlier instructions, changed runtime facts append a
 new `<system-reminder>` snapshot that supersedes the earlier one, and unchanged content is not
 injected again. After a tool reads or edits a file, nested `AGENTS.md` / `CLAUDE.md` files between
 the workspace root and that file are rediscovered and only changes append an update. The clock is
 checked per step and appends at most one snapshot every 10 minutes (including tool-continuation
-steps). All dynamic context is appended to the end of the history rather than rewriting the
-existing prefix; the system prompt also contains stable, name-sorted guidance for the currently
+steps). All dynamic context is appended to the end of the history; older snapshots remain in place
+and the new snapshot declares that it supersedes them, without deleting or rewriting the existing
+prompt prefix (this is essential for prompt-cache hits). Tool schemas are also sorted by name, and
+OpenAI-compatible tool rounds append only assistant/tool messages instead of an extra user message
+that repeats all tool results; that compatibility hint is kept only for local Ollama/Qwen.
+The system prompt also contains stable, name-sorted guidance for the currently
 visible tools. Session rows support rename, delete, and moving to another workspace. Restoring a
 session restores its history, model, MCP server, selected tools, and thinking level; interrupted
 model/tool turns are not replayed automatically.
@@ -1117,11 +1149,13 @@ the nearest step boundary; once the composer has content, **Queue** and **Steer*
 next to the stop button (the primary button still stops generation). Queued messages are sent
 automatically after the turn completes and are listed above the composer with edit/remove/steer
 actions.
-Turns interrupted by Stop, a closed page, or an error persist completed user messages and
+Turns interrupted by Stop, a stream error, or context overflow persist completed user messages and
 tool calls/results into `model_history`; missing tool results receive DSH-style
 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results, so the next turn keeps the interrupted
 segment. UI turns with tool/thinking steps but no final answer are also saved and reappear after
-reopening the session.
+reopening the session. Refreshing or closing the browser tab does not stop a background Agent turn;
+only Stop cancels it, and reopening the page restores the background-running state and refreshes the
+final result.
 At every model/tool step boundary the current `messages` are atomically written to
 `.cache/agent_runtime/<session>.json`; normal completion removes the checkpoint, while a hard crash
 lets the next request recover from it (modeled on DSH's durable checkpoint policy).

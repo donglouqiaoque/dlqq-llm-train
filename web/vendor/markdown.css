@@ -53,6 +53,10 @@
   font-size: 0.9em;
 }
 .md-body a { color: #7db0ff; text-decoration: underline; }
+.md-body a[target="_blank"]::after { content:"↗"; margin-left:2px; font-size:.8em; opacity:.75; }
+.md-body a.md-link-blocked { color:#c3a56a; text-decoration-style:dashed;
+  cursor:not-allowed; }
+.md-body a.md-link-blocked:hover { color:#e0bf7d; }
 .md-body hr { border: 0; border-top: 1px solid #2a3140; margin: 0.9em 0; }
 .md-body table {
   border-collapse: collapse;

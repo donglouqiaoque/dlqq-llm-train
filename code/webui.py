@@ -68,8 +68,8 @@ MCP_CLIENTS = {}
 MCP_CLIENTS_LOCK = threading.RLock()
 MCP_RECONNECT_BASE = 0.5
 MCP_RECONNECT_MAX = 30.0
-MCP_RECONNECT_ATTEMPTS = 10
-MCP_HEALTH_INTERVAL = 30.0
+MCP_HEALTH_INTERVAL = 2.0
+MCP_MONITOR_INTERVAL = 0.5
 MCP_MONITOR_STOP = threading.Event()
 MCP_MONITOR_THREAD = None
 MCP_RECONNECTING = set()
@@ -314,19 +314,81 @@ def rename_workspace(wid, title):
     return None
 
 
-def delete_workspace(wid):
+def _move_workspace_sessions(old_wid, target_wid):
+    """把某工作区的 Agent 会话迁到默认工作区，返回被移动的会话 id。"""
+    moved = []
+    try:
+        names = [n for n in os.listdir(SESSIONS_DIR)
+                 if n.startswith("session-") and n.endswith(".json")]
+    except OSError:
+        return moved
+    for name in names:
+        sid = name[len("session-"):-5]
+        data = load_session(sid)
+        if not isinstance(data, dict):
+            continue
+        if (data.get("kind") or "chat") != "agent":
+            continue
+        if str(data.get("workspace_id") or "") != old_wid:
+            continue
+        data["workspace_id"] = target_wid
+        data["updated_at"] = time.time()
+        path = _session_path(sid)
+        if not path:
+            continue
+        try:
+            tmp = path + ".move.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+            moved.append(sid)
+        except OSError:
+            try:
+                os.remove(path + ".move.tmp")
+            except OSError:
+                pass
+    return moved
+
+
+def delete_workspace(wid, confirm_name=None, confirm_path=None):
     reg = load_workspace_registry()
     default = default_workspace(reg)
     if not default or wid == default.get("id"):
         return False
+    target = None
+    for w in reg.get("workspaces") or []:
+        if w.get("id") == wid:
+            target = w
+            break
+    if not target:
+        return False
+    if confirm_name is not None or confirm_path is not None:
+        if confirm_name is None or confirm_path is None:
+            return False
+        expected = str(target.get("title") or "").strip() \
+            or os.path.basename(str(target.get("path") or "")) or wid
+        expected_path = os.path.normcase(os.path.normpath(
+            str(target.get("path") or "")))
+        actual_path = os.path.normcase(os.path.normpath(
+            str(confirm_path or "").strip()))
+        if (str(confirm_name or "").strip() != expected or
+                actual_path != expected_path):
+            return False
+    # 工作区移除前先把会话迁到默认工作区，避免会话变成不可见的孤儿。
+    moved = _move_workspace_sessions(wid, default.get("id"))
     before = len(reg.get("workspaces") or [])
     reg["workspaces"] = [w for w in reg.get("workspaces") or []
                          if w.get("id") != wid]
     if len(reg["workspaces"]) == before:
         return False
-    reg.get("last_agent_session", {}).pop(wid, None)
+    last = reg.get("last_agent_session")
+    if isinstance(last, dict):
+        last.pop(wid, None)
+        if moved and not last.get(default.get("id")):
+            last[default.get("id")] = moved[-1]
+        reg["last_agent_session"] = last
     if reg.get("last_agent_workspace") == wid:
-        reg["last_agent_workspace"] = default_workspace(reg).get("id")
+        reg["last_agent_workspace"] = default.get("id")
     save_workspace_registry(reg)
     return True
 
@@ -528,6 +590,8 @@ def list_sessions(kind=None, workspace=None):
                  if n.startswith("session-") and n.endswith(".json")]
     except OSError:
         return out
+    with AGENT_INBOX_LOCK:
+        running_ids = set(AGENT_INBOX.keys())
     for name in names:
         try:
             with open(os.path.join(d, name), "r", encoding="utf-8") as f:
@@ -544,10 +608,19 @@ def list_sessions(kind=None, workspace=None):
                         "workspace_id": data.get("workspace_id") or "",
                         "title": data.get("title") or "新会话",
                         "updated_at": data.get("updated_at") or 0,
-                        "model": data.get("model") or ""})
+                        "model": data.get("model") or "",
+                        "running": bool(item_kind == "agent"
+                                        and data.get("id") in running_ids)})
         except (OSError, ValueError):
             continue
     return sorted(out, key=lambda x: x.get("updated_at") or 0, reverse=True)
+
+
+def _agent_session_running(session_id):
+    if not session_id:
+        return False
+    with AGENT_INBOX_LOCK:
+        return session_id in AGENT_INBOX
 
 
 def load_session(sid):
@@ -780,6 +853,11 @@ def save_session(body):
     if (history_start > 0 and isinstance(old_history, list)
             and len(old_history) >= history_start):
         history = old_history[:history_start] + list(history)
+    # 任何空 history 保存都不能覆盖已经开始的会话，否则首轮消息可能被
+    # 延迟到达的空保存清掉，表现为“新会话消失”。
+    if not history and history_start == 0 and isinstance(old_history, list) \
+            and old_history:
+        return old
     if not sid:
         sid = uuid.uuid4().hex
     title = str(body.get("title") or "").strip()
@@ -830,6 +908,22 @@ def save_session(body):
                     clean_names.append(name)
             # 空数组也要保留：区分「启用但一个工具没选」和「没有保存过工具状态」。
             mcp_tools[sid_item] = clean_names
+    if "mcp_available_tools" in body:
+        raw_available_tools = body.get("mcp_available_tools")
+    else:
+        raw_available_tools = (old or {}).get("mcp_available_tools") or {}
+    mcp_available_tools = {}
+    if isinstance(raw_available_tools, dict):
+        for sid_item, names in list(raw_available_tools.items())[:100]:
+            sid_item = str(sid_item or "").strip()
+            if not sid_item or not isinstance(names, list):
+                continue
+            clean_names = []
+            for name in names[:2000]:
+                name = str(name or "").strip()
+                if name and name not in clean_names:
+                    clean_names.append(name)
+            mcp_available_tools[sid_item] = clean_names
     server_value = str(body.get("server") or "").strip()
     if not server_value and mcp_servers:
         server_value = mcp_servers[0]
@@ -875,6 +969,7 @@ def save_session(body):
         "tools": flat_tools,
         "mcp_servers": mcp_servers,
         "mcp_tools": mcp_tools,
+        "mcp_available_tools": mcp_available_tools,
         "thinking": str(body.get("thinking") or "default"),
         # 关闭 MCP 和「启用但一个工具都没选」是两种状态，必须单独保存。
         "mcp_enabled": bool(mcp_enabled),
@@ -885,12 +980,21 @@ def save_session(body):
         "last_time_context": (old or {}).get("last_time_context"),
         # 仿 DSH tokenMeter 的 provider usage 校准系数；普通保存不能覆盖。
         "token_scale": (old or {}).get("token_scale"),
+        # 工具目录快照：下一轮用于判断新增/移除了哪些工具。
+        "tool_catalog_snapshot": (
+            (old or {}).get("tool_catalog_snapshot")
+            if isinstance((old or {}).get("tool_catalog_snapshot"), list)
+            else ((old or {}).get("tools")
+                  if isinstance((old or {}).get("tools"), list) else None)),
         # DSH 风格上下文快照：前端保存会话时不能覆盖后端刚写入的基线/摘要。
         "context_snapshot": (old or {}).get("context_snapshot"),
         "instruction_snapshot": (old or {}).get("instruction_snapshot"),
         # 工具触碰过的目录：下一轮仍要包含这些目录下的嵌套 AGENTS.md，
         # 否则 digest 会来回变化，导致重复注入“指令已更新”。
         "instruction_paths": (old or {}).get("instruction_paths"),
+        # 系统提示词/工具定义只在首次或内容变化时显示，避免每轮重复。
+        "system_prompt_hash": (old or {}).get("system_prompt_hash"),
+        "tools_schema_hash": (old or {}).get("tools_schema_hash"),
         # DSH 导入元数据（原工作区、media 清单）不能在前端普通保存时丢失。
         "dsh_import": (old or {}).get("dsh_import"),
         # 旧会话一次性恢复记录也保留，方便追溯恢复过哪些中断段。
@@ -914,10 +1018,29 @@ def save_session(body):
     return data
 
 
-def delete_session(sid):
+def delete_session(sid, confirm_workspace=None, confirm_name=None):
     path = _session_path(sid)
     if not path or not os.path.isfile(path):
         return False
+    # 前端删除弹窗要求用户输入工作区名和会话名；API 也做一次校验，
+    # 防止直接调用接口绕过确认。内部清理调用不传 confirm_*，保持可用。
+    if confirm_workspace is not None or confirm_name is not None:
+        data = load_session(sid)
+        if not isinstance(data, dict):
+            return False
+        kind = data.get("kind") or "chat"
+        if kind == "agent":
+            wid = str(data.get("workspace_id") or "")
+            workspace = find_workspace(wid) or {}
+            expected_workspace = (str(workspace.get("title") or "").strip()
+                                  or str(workspace.get("path") or "").strip()
+                                  or wid or "未命名工作区")
+        else:
+            expected_workspace = "对话"
+        expected_name = str(data.get("title") or "新会话").strip() or "新会话"
+        if (str(confirm_workspace or "").strip() != expected_workspace or
+                str(confirm_name or "").strip() != expected_name):
+            return False
     with SESSION_LOCK:
         try:
             os.remove(path)
@@ -931,6 +1054,26 @@ def delete_session(sid):
     cleanup_attachments(sid)
     cleanup_dsh_import(sid)
     clear_agent_checkpoint(sid)
+    # 删除会话后同步清掉“最近会话”指针，否则重启会去打开一个不存在的
+    # session，看起来像新会话或工作区状态丢失。
+    try:
+        reg = load_workspace_registry()
+        changed = False
+        last = reg.get("last_agent_session")
+        if isinstance(last, dict):
+            for wid in list(last.keys()):
+                if str(last.get(wid) or "") == sid:
+                    last.pop(wid, None)
+                    changed = True
+            if changed:
+                reg["last_agent_session"] = last
+        if str(reg.get("last_chat_session") or "") == sid:
+            reg["last_chat_session"] = ""
+            changed = True
+        if changed:
+            save_workspace_registry(reg)
+    except (OSError, TypeError, ValueError):
+        pass
     return True
 
 
@@ -983,7 +1126,6 @@ def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
         "updates": updates if isinstance(updates, dict) else {},
     }
     try:
-        ensure_cache_dir()
         os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -992,6 +1134,42 @@ def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
         return True
     except (OSError, TypeError, ValueError):
         return False
+
+
+def _agent_started_path(sid):
+    path = _agent_checkpoint_path(sid)
+    if not path:
+        return None
+    return path[:-5] + ".started.json" if path.endswith(".json") else path + ".started.json"
+
+
+def save_agent_started_calls(sid, started_call_ids):
+    """只写很小的 started 标记，避免每次工具调用都重写完整 checkpoint。"""
+    path = _agent_started_path(sid or "")
+    if not path:
+        return
+    try:
+        os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
+        data = {"session_id": sid,
+                "started_tool_calls": sorted(str(x) for x in (started_call_ids or []))}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def load_agent_started_calls(sid):
+    path = _agent_started_path(sid or "")
+    if not path:
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return data.get("started_tool_calls") if isinstance(data, dict) else []
 
 
 def load_agent_checkpoint(sid):
@@ -1005,17 +1183,23 @@ def load_agent_checkpoint(sid):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
         return None
+    extra_started = load_agent_started_calls(sid)
+    if extra_started:
+        merged = set(data.get("started_tool_calls") or [])
+        merged.update(str(x) for x in extra_started)
+        data["started_tool_calls"] = sorted(merged)
     return data
 
 
 def clear_agent_checkpoint(sid):
-    path = _agent_checkpoint_path(sid or "")
-    if not path:
-        return
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    for path in (_agent_checkpoint_path(sid or ""),
+                 _agent_started_path(sid or "")):
+        if not path:
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _messages_are_prefix(short, long):
@@ -1036,6 +1220,9 @@ def _messages_are_prefix(short, long):
                     json.dumps(right.get(key), ensure_ascii=False, sort_keys=True):
                 return False
     return True
+
+
+def _session_public_meta(data):
     """保存/改名/移动接口只回传会话元数据，避免回传整段历史或 model_history。"""
     if not isinstance(data, dict):
         return None
@@ -1351,24 +1538,50 @@ def mcp_update_status(sid, **changes):
         entry.update(changes)
         status[sid] = entry
         save_mcp_status(status)
+    # MCP 页面和 Agent 页面都需要在断连/重连/工具变化时立即收到通知；
+    # 这里通过全局 SSE 广播，前端收到后刷新工具缓存。
+    hub = globals().get("HUB")
+    if hub is not None:
+        payload = {"server_id": sid}
+        for key in ("ok", "state", "tools", "error", "attempts", "last_error"):
+            if key in changes:
+                payload[key] = changes[key]
+        try:
+            hub.push("mcp-status", payload)
+        except (RuntimeError, ValueError):
+            pass
+
+
+def _mcp_start_reconnect(sid, server=None):
+    """立即在后台重连；同一个服务器同时只允许一个重连线程。"""
+    server = server or find_mcp_server(sid)
+    if not server:
+        return False
+    with MCP_CLIENTS_LOCK:
+        if sid in MCP_RECONNECTING:
+            return False
+        MCP_RECONNECTING.add(sid)
+    threading.Thread(target=mcp_reconnect_worker,
+                     args=(sid, server, True), daemon=True).start()
+    return True
 
 
 def mcp_mark_unhealthy(sid, error=""):
     with MCP_CLIENTS_LOCK:
         entry = MCP_CLIENTS.get(sid)
         if not entry:
-            return
-        if entry.get("state") == "failed":
-            return
+            entry = {"attempts": 0}
+            MCP_CLIENTS[sid] = entry
         entry["state"] = "reconnecting"
         entry["last_error"] = str(error or "")
+        entry["next_retry"] = 0.0
         attempts = int(entry.get("attempts") or 0)
         entry["attempts"] = attempts
-        delay = min(MCP_RECONNECT_MAX,
-                    MCP_RECONNECT_BASE * (2 ** min(attempts, 6)))
-        entry["next_retry"] = time.time() + delay
-    mcp_update_status(sid, state="reconnecting", attempts=entry["attempts"],
-                      last_error=entry["last_error"])
+    mcp_update_status(sid, state="reconnecting", attempts=attempts,
+                      last_error=entry["last_error"], ok=False,
+                      error=entry["last_error"])
+    # 发现断连后立即重连，不等下一次工具调用，也不等退避计时。
+    _mcp_start_reconnect(sid)
 
 
 def mcp_reconnect_worker(sid, server, claimed=False):
@@ -1394,8 +1607,8 @@ def mcp_reconnect_worker(sid, server, claimed=False):
                 {"name": t.get("name"), "description": t.get("description") or ""}
                 for t in tools if isinstance(t, dict)
             ], error="")
-        except Exception:
-            pass
+        except Exception as e:
+            mcp_mark_unhealthy(sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
     except Exception as e:
         with MCP_CLIENTS_LOCK:
             entry = MCP_CLIENTS.get(sid)
@@ -1405,14 +1618,12 @@ def mcp_reconnect_worker(sid, server, claimed=False):
             attempts = int(entry.get("attempts") or 0) + 1
             entry["attempts"] = attempts
             entry["last_error"] = f"{type(e).__name__}: {e}"
-            if attempts >= MCP_RECONNECT_ATTEMPTS:
-                entry["state"] = "failed"
-                entry["next_retry"] = 0.0
-            else:
-                entry["state"] = "reconnecting"
-                entry["next_retry"] = time.time() + min(
-                    MCP_RECONNECT_MAX, MCP_RECONNECT_BASE * (2 ** min(attempts, 6)))
-        mcp_update_status(sid, state=entry.get("state") or "reconnecting",
+            # 不永久进入 failed：MCP 可能稍后恢复，保持自动重连，最大退避 30 秒。
+            entry["state"] = "reconnecting"
+            entry["next_retry"] = time.time() + min(
+                MCP_RECONNECT_MAX, MCP_RECONNECT_BASE * (2 ** min(attempts, 6)))
+        mcp_update_status(sid, ok=False,
+                          state=entry.get("state") or "reconnecting",
                           attempts=entry.get("attempts") or 0,
                           last_error=entry.get("last_error") or "",
                           error=entry.get("last_error") or "")
@@ -1422,7 +1633,7 @@ def mcp_reconnect_worker(sid, server, claimed=False):
 
 
 def mcp_supervise_loop():
-    while not MCP_MONITOR_STOP.wait(2.0):
+    while not MCP_MONITOR_STOP.wait(MCP_MONITOR_INTERVAL):
         try:
             servers = {s["id"]: s for s in load_mcp_servers()}
         except Exception:
@@ -1431,37 +1642,51 @@ def mcp_supervise_loop():
             with MCP_CLIENTS_LOCK:
                 entry = MCP_CLIENTS.get(sid)
             if not entry:
-                with MCP_CLIENTS_LOCK:
-                    if sid in MCP_RECONNECTING:
-                        continue
-                    MCP_RECONNECTING.add(sid)
-                threading.Thread(target=mcp_reconnect_worker,
-                                 args=(sid, server, True), daemon=True).start()
+                _mcp_start_reconnect(sid, server)
                 continue
             state = entry.get("state") or "connected"
-            if state == "failed":
-                continue
             client = entry.get("client")
             healthy = bool(client and client.alive())
+            # MCP 服务端会在工具增删时发 notifications/tools/list_changed；
+            # 收到后立即重新拉取工具列表并广播，不必等断连或下一次工具调用。
+            if healthy and client is not None and state == "connected":
+                try:
+                    notifications = client.take_notifications()
+                except (AttributeError, RuntimeError, ValueError):
+                    notifications = []
+                if any(isinstance(item, dict) and
+                       item.get("method") == "notifications/tools/list_changed"
+                       for item in notifications):
+                    try:
+                        tools = client.list_tools()
+                        mcp_update_status(sid, ok=True, state="connected", tools=[
+                            {"name": t.get("name"),
+                             "description": t.get("description") or ""}
+                            for t in tools if isinstance(t, dict)
+                        ], error="")
+                    except Exception as e:
+                        mcp_mark_unhealthy(
+                            sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
+            # HTTP 没有进程句柄，靠主动 ping 发现断连；间隔保持很短，
+            # 满足“断连后立即重连”，而不是等下一次工具调用。
             if healthy and state == "connected" and client.__class__.__name__ == "HttpMCPClient":
                 now = time.time()
                 if now - float(entry.get("last_health") or 0) >= MCP_HEALTH_INTERVAL:
                     try:
-                        client.ping(timeout=5)
+                        client.ping(timeout=2)
                         entry["last_health"] = now
                     except Exception as e:
                         healthy = False
                         mcp_mark_unhealthy(sid, f"{type(e).__name__}: {e}")
             if not healthy:
-                mcp_mark_unhealthy(sid, "MCP 连接已断开")
-            if entry.get("state") in ("reconnecting", "disconnected"):
+                if state not in ("reconnecting", "disconnected", "failed"):
+                    mcp_mark_unhealthy(sid, "MCP 连接已断开")
+                elif time.time() >= float(entry.get("next_retry") or 0):
+                    _mcp_start_reconnect(sid, server)
+                continue
+            if state in ("reconnecting", "disconnected", "failed"):
                 if time.time() >= float(entry.get("next_retry") or 0):
-                    with MCP_CLIENTS_LOCK:
-                        if sid in MCP_RECONNECTING:
-                            continue
-                        MCP_RECONNECTING.add(sid)
-                    threading.Thread(target=mcp_reconnect_worker,
-                                     args=(sid, server, True), daemon=True).start()
+                    _mcp_start_reconnect(sid, server)
 
 
 def mcp_monitor_start():
@@ -1552,11 +1777,15 @@ def _mcp_status_one(server, timeout=20):
 
 def detect_mcp_servers():
     servers = load_mcp_servers()
-    status = load_mcp_status()
     for server in servers:
-        status[server["id"]] = _mcp_status_one(server)
-    save_mcp_status(status)
-    return status
+        result = _mcp_status_one(server)
+        if result.get("ok"):
+            mcp_update_status(server["id"], ok=True, state="connected",
+                              tools=result.get("tools") or [], error="")
+        else:
+            mcp_mark_unhealthy(server["id"],
+                               result.get("error") or "MCP 检测失败")
+    return load_mcp_status()
 
 
 def find_mcp_status(server_id):
@@ -2455,6 +2684,22 @@ def _render_runtime_context_message(sections, update=False):
             "content": f"<system-reminder>\n{intro}\n\n{body}\n</system-reminder>"}
 
 
+def _render_tool_catalog_message(added, removed, current):
+    """工具目录变化时注入的上下文；参考 DSH 的 tool addition/removal 记录。"""
+    def names(values):
+        return ", ".join(values) if values else "（无）"
+    body = (
+        "The available tool catalog changed.\n\n"
+        f"Added tools: {names(added)}\n"
+        f"Removed tools: {names(removed)}\n"
+        f"Current tools: {names(current)}"
+    )
+    body = re.sub(r"</system-reminder\s*>", "<\\/system-reminder>", body,
+                  flags=re.IGNORECASE)
+    return {"role": "user",
+            "content": f"<system-reminder>\n{body}\n</system-reminder>"}
+
+
 def _agent_time_message(workspace_path):
     now = datetime.datetime.now().astimezone()
     return {
@@ -3032,14 +3277,24 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
     return out
 
 
-def _compaction_injection_item(summary, auto=True, items=None, tokens=None):
+def _compaction_injection_item(summary, auto=True, items=None, tokens=None,
+                               mode=""):
     """把压缩摘要作为可见的 DSH 风格 compaction marker。"""
+    text = str(summary or "")
+    if not text:
+        text = ("（本次上下文压缩没有返回摘要，已按工具结果/历史裁剪完成。）"
+                if auto else
+                "（本次手动压缩没有返回摘要，已按工具结果/历史裁剪完成。）")
     return {
         "kind": "compaction",
         "label": "Context compaction",
-        "content": str(summary or ""),
+        "content": text,
         "added": True,
         "tag": "压缩摘要" if auto else "手动压缩",
+        "auto": bool(auto),
+        "mode": str(mode or ("summary" if summary else "trim")),
+        "available": bool(summary),
+        "summary": str(summary or ""),
         "items": int(items or 0),
         "tokens": int(tokens or 0),
         "note": ("自动压缩旧上下文后生成，后续请求使用该摘要代替被压缩的历史。"
@@ -3072,6 +3327,7 @@ def _agent_runtime_register(session_id):
         "session_id": session_id,
         "inbox": [],
         "accepting": True,
+        "cancel": threading.Event(),
         "done": threading.Event(),
     }
     with AGENT_INBOX_LOCK:
@@ -3107,6 +3363,21 @@ def _agent_runtime_deactivate(session_id, runtime=None):
         if runtime is None or current is runtime:
             if current is not None:
                 current["accepting"] = False
+
+
+def _agent_cancel(session_id):
+    """显式停止 Agent 轮次；浏览器断开 SSE 不再等同于用户点击停止。"""
+    if not session_id:
+        return False
+    with AGENT_INBOX_LOCK:
+        runtime = AGENT_INBOX.get(session_id)
+        if runtime is None:
+            return False
+        runtime["accepting"] = False
+        cancel = runtime.get("cancel")
+        if cancel is not None:
+            cancel.set()
+        return True
 
 
 def _agent_steer(session_id, content, ts=""):
@@ -3295,16 +3566,32 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": False, "error": msg}, code)
 
     def _sse_start(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        self.end_headers()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            if getattr(self, "_sse_ignore_broken", False):
+                self._sse_client_gone = True
+                return
+            raise
 
     def _sse(self, event, data):
+        if getattr(self, "_sse_client_gone", False):
+            return
         payload = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-        self.wfile.write(payload.encode("utf-8"))
-        self.wfile.flush()
+        try:
+            self.wfile.write(payload.encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # Agent 轮次不能因为浏览器刷新/关闭标签就中止；客户端断开后
+            # 继续执行并落盘，等用户下次打开页面读取最终结果。
+            if getattr(self, "_sse_ignore_broken", False):
+                self._sse_client_gone = True
+                return
+            raise
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -3333,6 +3620,37 @@ class Handler(BaseHTTPRequestHandler):
         else:
             fp = os.path.join(WEB_DIR, rel)
         if not os.path.isfile(fp):
+            # 模型输出的链接可能是相对路径/本地路径；直接给浏览器 404 会让
+            # 用户离开 WebUI。浏览器导航请求返回一个“无法跳转”的提示页，
+            # 返回按钮会回到原来的 WebUI（页面会恢复上次的页签和会话）。
+            if "text/html" in (self.headers.get("Accept") or "").lower():
+                rel_text = (str(rel).replace("&", "&amp;").replace("<", "&lt;")
+                            .replace(">", "&gt;").replace('"', "&quot;"))
+                body = (
+                    "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\">"
+                    "<title>无法打开链接</title>"
+                    "<style>body{background:#0f1115;color:#e6e8ee;font:14px/1.6 "
+                    "\"Microsoft YaHei\",system-ui;display:flex;min-height:100vh;"
+                    "align-items:center;justify-content:center;margin:0}"
+                    ".card{max-width:560px;padding:24px 28px;border:1px solid #2a3140;"
+                    "border-radius:12px;background:#171a21;box-shadow:0 16px 50px #0006}"
+                    "h1{font-size:18px;margin:0 0 10px}p{color:#9aa6b8;word-break:break-all}"
+                    "button{margin-top:16px;padding:7px 16px;border:1px solid #3a4b64;"
+                    "border-radius:7px;background:#1d2633;color:#dce7f7;cursor:pointer}"
+                    "button:hover{background:#263449}</style>"
+                    "<div class=\"card\"><h1>无法打开这个链接</h1>"
+                    "<p>该地址不是 WebUI 可访问的页面：<b>" + rel_text + "</b></p>"
+                    "<p>可以点击下面的按钮回到刚才的页面。</p>"
+                    "<button onclick=\"history.length > 1 ? history.back() : "
+                    "location.href='/'\">返回</button></div></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self._err(404, f"没有文件：{rel}")
             return
         ext = os.path.splitext(fp)[1].lower()
@@ -3413,6 +3731,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 完整模型历史只给后端续聊用，不回传浏览器；导入会话可能很大。
                 data = dict(data)
                 data.pop("model_history", None)
+                data["running"] = _agent_session_running(sid)
                 extra = {}
                 if (qs.get("history_page") or [""])[0]:
                     page = session_history_page(
@@ -3633,7 +3952,18 @@ class Handler(BaseHTTPRequestHandler):
                             "sessions": list_sessions(),
                             "workspaces": load_workspace_registry().get("workspaces") or []})
             elif path == "/api/sessions/delete":
-                ok = delete_session(body.get("id") or "")
+                confirm_workspace = body.get("confirm_workspace")
+                confirm_name = body.get("confirm_name")
+                if confirm_workspace is None or confirm_name is None:
+                    return self._err(
+                        400, "删除会话需要输入工作区名称和会话名称确认")
+                ok = delete_session(
+                    body.get("id") or "",
+                    confirm_workspace=confirm_workspace,
+                    confirm_name=confirm_name)
+                if not ok:
+                    return self._err(
+                        400, "删除失败：工作区名称或会话名称不正确，或会话不存在")
                 self._json({"ok": ok, "sessions": list_sessions()})
             elif path == "/api/sessions/rename":
                 data = rename_session(body.get("id") or "", body.get("title") or "")
@@ -3671,11 +4001,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True, "workspace": w,
                                        "workspaces": reg.get("workspaces") or []})
                 if action == "delete":
-                    ok = delete_workspace(body.get("id") or "")
+                    confirm_name = body.get("confirm_name")
+                    confirm_path = body.get("confirm_path")
+                    if confirm_name is None or confirm_path is None:
+                        return self._err(
+                            400, "删除工作区需要输入工作区名称和路径确认")
+                    ok = delete_workspace(
+                        body.get("id") or "",
+                        confirm_name=confirm_name,
+                        confirm_path=confirm_path)
+                    if not ok:
+                        return self._err(
+                            400, "删除失败：默认工作区不能删除，或工作区名称/路径不正确")
                     reg = load_workspace_registry()
-                    return self._json({"ok": ok,
+                    return self._json({"ok": True,
                                        "workspaces": reg.get("workspaces") or [],
-                                       "default": default_workspace(reg)})
+                                       "default": default_workspace(reg),
+                                       "sessions": list_sessions()})
                 try:
                     w = add_workspace(body.get("path") or "", body.get("title") or "")
                 except ValueError as e:
@@ -3695,6 +4037,11 @@ class Handler(BaseHTTPRequestHandler):
                 accepted = _agent_steer(sid, content, body.get("ts") or "")
                 self._json({"ok": True, "accepted": accepted,
                             "placement": "steering" if accepted else "queue"})
+            elif path == "/api/agent/stop":
+                sid = _session_id(body.get("session_id") or body.get("id"))
+                if not sid:
+                    return self._err(400, "缺少会话 ID")
+                self._json({"ok": True, "stopped": _agent_cancel(sid)})
             elif path == "/api/agent/chat":
                 self._agent_chat(body)
             elif path == "/api/sign":
@@ -4204,13 +4551,18 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._err(502, f"MCP 连接失败：{type(e).__name__}: {e}")
         status = load_mcp_status()
+        public_tools = [
+            {"name": t.get("name"), "description": t.get("description") or ""}
+            for t in tools if isinstance(t, dict) and t.get("name")]
         status[cfg["id"]] = {
             "ok": True,
-            "tools": [{"name": t.get("name"), "description": t.get("description") or ""}
-                      for t in tools if isinstance(t, dict) and t.get("name")],
+            "tools": public_tools,
             "error": "",
         }
         save_mcp_status(status)
+        if persistent:
+            mcp_update_status(cfg["id"], ok=True, state="connected",
+                              tools=public_tools, error="")
         self._json({"ok": True, "server": cfg["name"], "tools": [
             {"name": t.get("name"), "description": t.get("description") or ""}
             for t in tools if isinstance(t, dict)
@@ -4226,10 +4578,11 @@ class Handler(BaseHTTPRequestHandler):
             client = start_mcp_client(server)
             tools = client.list_tools()
         except Exception as e:
-            mcp_update_status(sid, ok=False, state="failed",
-                              attempts=MCP_RECONNECT_ATTEMPTS,
+            mcp_update_status(sid, ok=False, state="reconnecting",
+                              attempts=0,
                               last_error=f"{type(e).__name__}: {e}",
                               error=f"{type(e).__name__}: {e}")
+            _mcp_start_reconnect(sid, server)
             return self._err(502, f"MCP 重启失败：{type(e).__name__}: {e}")
         mcp_update_status(sid, ok=True, state="connected", attempts=0,
                           last_error="", error="", tools=[
@@ -4388,6 +4741,9 @@ class Handler(BaseHTTPRequestHandler):
         thinking = _thinking_level(body.get("thinking"))
         thinking_info = openai_model_thinking(api, upstream) if backend == "openai" else {}
 
+        # 浏览器刷新/关闭标签会断开 SSE；Agent 轮次仍要后台跑完并落盘。
+        self._sse_ignore_broken = True
+        self._sse_client_gone = False
         self._sse_start()
         server_clients = {}
         tools = []
@@ -4420,12 +4776,22 @@ class Handler(BaseHTTPRequestHandler):
                         allowed_tool_server[name] = srv["id"]
                         tools.append(tool)
             allowed_names = set(allowed_tool_server)
+            # Prompt cache 按前缀匹配；工具 schema 顺序必须稳定。MCP 服务器
+            # 返回顺序或前端勾选顺序变化都会让整个 tools 前缀失效。
+            tools.sort(key=lambda tool: str(
+                ((tool.get("function") or {}).get("name") or "")
+                if isinstance(tool, dict) else ""))
             server_label = _mcp_servers_label(server_entries)
             session_id = _session_id(body.get("session_id")) or _session_id(body.get("id"))
             # 先等旧请求完成中断上下文落盘，再读取 model_history；否则同会话
             # 停止后立刻发下一条会读到旧检查点，看起来像“中断段丢了”。
             agent_runtime = _agent_runtime_register(session_id)
             session = load_session(session_id) if session_id else None
+
+            def agent_cancelled():
+                """用户显式点停止才取消；浏览器关闭 SSE 不取消后台轮次。"""
+                cancel = (agent_runtime or {}).get("cancel")
+                return bool(cancel is not None and cancel.is_set())
             # 参考 DSH 的 checkpoint：进程被强杀时 session 里可能还是旧
             # model_history，但步骤边界已经留下 sidecar；优先用它恢复运行中轮次。
             runtime_checkpoint = load_agent_checkpoint(session_id)
@@ -4440,7 +4806,8 @@ class Handler(BaseHTTPRequestHandler):
                     if isinstance(cp_updates, dict):
                         for key in ("last_time_context", "context_snapshot",
                                     "instruction_snapshot", "instruction_paths",
-                                    "token_scale"):
+                                    "tool_catalog_snapshot", "system_prompt_hash",
+                                    "tools_schema_hash", "token_scale"):
                             if key in cp_updates:
                                 session[key] = cp_updates[key]
                     stored_history = _repair_interrupted_tool_results(
@@ -4466,6 +4833,64 @@ class Handler(BaseHTTPRequestHandler):
             if not wid:
                 wid = str(body.get("workspace_id") or "").strip()
             workspace = find_workspace(wid) or default_workspace(reg)
+            # 新会话的第一条消息在进入模型前先落一次 session：即使前端首轮保存
+            # 失败、生成中被刷新或进程重启，会话也已经带上工作区和用户消息。
+            if session_id and (not isinstance(session, dict)
+                               or (not session.get("history")
+                                   and not session.get("model_history"))):
+                try:
+                    ui_history = _strip_ui_messages(msgs)
+                    if ui_history:
+                        save_session({
+                            "id": session_id,
+                            "kind": "agent",
+                            "workspace_id": wid,
+                            "history": ui_history,
+                            "history_start": 0,
+                            "model": model_label,
+                            "server": (server_entries[0].get("id")
+                                       if server_entries else ""),
+                            "servers": [s.get("id") for s in server_entries],
+                            "tools": sorted(allowed_names),
+                            "mcp_enabled": mcp_enabled,
+                            "thinking": thinking,
+                        })
+                except (OSError, TypeError, ValueError):
+                    pass
+            tool_catalog_names = []
+            for tool in tools:
+                fn = tool.get("function") if isinstance(tool, dict) else None
+                name = fn.get("name") if isinstance(fn, dict) else None
+                if name and name not in tool_catalog_names:
+                    tool_catalog_names.append(str(name))
+            tool_catalog_names = sorted(tool_catalog_names)
+            previous_tool_names = (session.get("tool_catalog_snapshot")
+                                   if isinstance(session, dict) else None)
+            if (not isinstance(previous_tool_names, list) and
+                    isinstance(session, dict) and
+                    isinstance(session.get("tools"), list)):
+                # 兼容旧会话：用上次保存的扁平工具列表作为变化基线。
+                previous_tool_names = session.get("tools")
+            # 连接失败时 tools 会暂时为空；不能把“服务器暂时不可用”误报成
+            # 工具被删除，保留上一次的目录快照，等恢复后再比较。
+            tool_catalog_unstable = bool(tool_errors) and isinstance(
+                previous_tool_names, list)
+            if tool_catalog_unstable:
+                tool_catalog_names = sorted(
+                    str(x) for x in previous_tool_names if str(x).strip())
+            tool_catalog_changed = False
+            tool_catalog_message = None
+            if isinstance(previous_tool_names, list):
+                previous_tool_names = sorted(
+                    str(x) for x in previous_tool_names if str(x).strip())
+                if previous_tool_names != tool_catalog_names:
+                    tool_catalog_changed = True
+                    added_tools = [x for x in tool_catalog_names
+                                   if x not in previous_tool_names]
+                    removed_tools = [x for x in previous_tool_names
+                                     if x not in tool_catalog_names]
+                    tool_catalog_message = _render_tool_catalog_message(
+                        added_tools, removed_tools, tool_catalog_names)
             if body.get("compact"):
                 _agent_runtime_deactivate(session_id, agent_runtime)
                 history = (session.get("model_history")
@@ -4489,16 +4914,21 @@ class Handler(BaseHTTPRequestHandler):
                     {"last_time_context": session.get("last_time_context"),
                      # 压缩可能带走运行时快照；下一轮重新注入。
                      "context_snapshot": None, "instruction_snapshot": None,
+                     "tool_catalog_snapshot": tool_catalog_names,
+                     "system_prompt_hash": (session or {}).get(
+                         "system_prompt_hash"),
+                     "tools_schema_hash": (session or {}).get(
+                         "tools_schema_hash"),
                      "token_scale": token_scale})
                 if saved:
                     clear_agent_checkpoint(session_id)
                 summary = str(compact_meta.get("summary") or "")
-                if summary:
-                    self._sse("inject", {"items": [
-                        _compaction_injection_item(
-                            summary, auto=False,
-                            items=compact_meta.get("items"),
-                            tokens=compact_meta.get("tokens"))]})
+                self._sse("inject", {"items": [
+                    _compaction_injection_item(
+                        summary, auto=False,
+                        items=compact_meta.get("items"),
+                        tokens=compact_meta.get("tokens"),
+                        mode=compact_meta.get("mode"))]})
                 self._sse("meta", {"model": model_label,
                                    "server": server_label,
                                    "servers": [s.get("name") or s.get("id")
@@ -4536,6 +4966,23 @@ class Handler(BaseHTTPRequestHandler):
                 if tools else
                 "你是普通对话助手。当前没有启用任何 MCP 工具，不要生成工具调用，直接回答用户。")
             system_prompt += "\n\n" + _agent_tool_guidance(tools)
+            # 系统提示词和工具定义不进入 model_history，但 DSH 会在时间线显示
+            # 完整的 system prompt / 工具目录；这里按内容哈希只显示首次和更新。
+            system_prompt_hash = hashlib.sha256(
+                system_prompt.encode("utf-8")).hexdigest()
+            tools_definition_text = (
+                json.dumps(sorted(
+                    tools,
+                    key=lambda t: str((t.get("function") or {}).get("name") or "")
+                    if isinstance(t, dict) else ""),
+                    ensure_ascii=False, indent=2)
+                if tools else "[]")
+            tools_schema_hash = hashlib.sha256(
+                tools_definition_text.encode("utf-8")).hexdigest()
+            system_prompt_changed = (
+                (session or {}).get("system_prompt_hash") != system_prompt_hash)
+            tools_schema_changed = (
+                (session or {}).get("tools_schema_hash") != tools_schema_hash)
             model_history = stored_history
             workspace_path = workspace.get("path") or _default_workspace_dir()
             first_request = not (isinstance(stored_history, list) and stored_history)
@@ -4583,6 +5030,9 @@ class Handler(BaseHTTPRequestHandler):
             time_context_at = last_tc
             time_snapshot = ""
             if isinstance(model_history, list) and model_history:
+                # DSH 的上下文快照是 append-only：旧快照保留在历史前缀中，
+                # 新快照用文字说明“取代旧版本”。这里不能删旧快照或去重，
+                # 否则会改写已缓存的 prompt 前缀，显著拉低 prompt cache 命中率。
                 messages = _strip_ui_messages(model_history)
                 if messages and messages[0].get("role") == "system":
                     messages[0] = {"role": "system", "content": system_prompt}
@@ -4594,11 +5044,14 @@ class Handler(BaseHTTPRequestHandler):
                             messages[-1], last_user))):
                     messages.append(last_user)
                     added_user = True
-                # 新上下文追加在最后，不重写已有历史前缀。
+                # 新快照只追加，不删除旧快照；最新快照的正文明确说明它取代
+                # 之前的版本（和 DSH 的 RuntimeContextProjection 一致）。
                 if instruction_added and instruction_message is not None:
                     messages.append(instruction_message)
                 if runtime_added and runtime_message is not None:
                     messages.append(runtime_message)
+                if tool_catalog_changed and tool_catalog_message is not None:
+                    messages.append(tool_catalog_message)
                 # 时钟快照：每个 step 都可检查；这里先处理第一步。
                 if added_user and time.time() - last_tc >= 600:
                     snapshot = _agent_time_message(workspace_path)
@@ -4614,6 +5067,8 @@ class Handler(BaseHTTPRequestHandler):
                     messages.append(instruction_message)
                 if runtime_added and runtime_message is not None:
                     messages.append(runtime_message)
+                if tool_catalog_changed and tool_catalog_message is not None:
+                    messages.append(tool_catalog_message)
                 snapshot = _agent_time_message(workspace_path)
                 messages.append(snapshot)
                 time_snapshot = snapshot["content"]
@@ -4627,13 +5082,38 @@ class Handler(BaseHTTPRequestHandler):
             # 上下文注入只用于界面展示；只有本轮真正追加了 user 上下文消息才发送，
             # 没变化时前端不会出现“上下文注入”行。
             try:
-                injection_items = _agent_injection_items(
+                injection_items = []
+                if system_prompt_changed:
+                    injection_items.append({
+                        "kind": "system_prompt",
+                        "label": "系统提示词",
+                        "content": system_prompt,
+                        "tag": "首次注入" if first_request else "已更新",
+                    })
+                if tools_schema_changed:
+                    injection_items.append({
+                        "kind": "tool_definitions",
+                        "label": "工具定义",
+                        "content": tools_definition_text,
+                        "tag": "首次注入" if first_request else "已更新",
+                    })
+                injection_items.extend(_agent_injection_items(
                     workspace=workspace, workspace_path=workspace_path,
                     first_request=first_request, time_snapshot=time_snapshot,
                     instruction_files=instruction_files,
                     instruction_added=instruction_added,
                     runtime_sections=runtime_sections,
-                    runtime_added=runtime_added)
+                    runtime_added=runtime_added) or [])
+                if tool_catalog_changed and tool_catalog_message is not None:
+                    injection_items = list(injection_items or [])
+                    injection_items.append({
+                        "kind": "tools",
+                        "label": "Tool catalog",
+                        "content": tool_catalog_message["content"],
+                        "added": True,
+                        "tag": "工具更新",
+                        "note": "MCP 工具列表变化；已注入新增/移除的工具名称。",
+                    })
                 if injection_items:
                     self._sse("inject", {"items": injection_items})
             except (OSError, TypeError, ValueError):
@@ -4645,6 +5125,7 @@ class Handler(BaseHTTPRequestHandler):
             model_history_saved = False
             last_compaction_summary = ""
             started_tool_calls = set()
+            last_checkpoint_signature = None
 
             def persist_agent_model_history(extra_text=""):
                 """把当前模型消息持久化；中断/报错/成功都走同一出口。
@@ -4664,26 +5145,70 @@ class Handler(BaseHTTPRequestHandler):
                 if extra_text:
                     history_messages.append({"role": "assistant",
                                              "content": extra_text})
+                # 浏览器刷新/关闭时前端不会再执行 UI 落盘；后端把最终回答
+                # 同步写进 history，刷新后仍能看到结果（正常在线时前端随后
+                # 会用带 steps 的完整时间线覆盖它）。
+                ui_updates = {}
+                if extra_text and getattr(self, "_sse_client_gone", False):
+                    current = load_session(session_id) or {}
+                    ui_history = list(current.get("history") or [])
+                    last = ui_history[-1] if ui_history else None
+                    same_answer = (isinstance(last, dict) and
+                                   last.get("role") == "assistant" and
+                                   str(last.get("content") or "") == extra_text)
+                    if not same_answer:
+                        ui_history.append({
+                            "role": "assistant",
+                            "content": extra_text,
+                            "ts": datetime.datetime.now().strftime(
+                                "%Y-%m-%d %H:%M:%S.%f")[:-3],
+                        })
+                        ui_updates["history"] = ui_history
                 try:
                     saved = save_session_model_history(
                         session_id, history_messages,
                         {"last_time_context": time_context_at,
+                         # 新建会话在这一轮才第一次落盘；必须同时写入归属，
+                         # 否则前端首轮保存失败时 session 文件没有 workspace_id，
+                         # 刷新后不会出现在任何工作区，看起来像“会话消失”。
+                         "workspace_id": wid,
+                         "title": ((session or {}).get("title")
+                                   if isinstance(session, dict) else "") or
+                                  session_title(history_messages),
                          "context_snapshot": (None if context_compacted
                                               else runtime_sections),
                          "instruction_snapshot": (None if context_compacted
                                                   else instruction_digest),
                          "instruction_paths": known_instruction_paths,
-                         "token_scale": token_scale})
+                         "tool_catalog_snapshot": tool_catalog_names,
+                         "system_prompt_hash": system_prompt_hash,
+                         "tools_schema_hash": tools_schema_hash,
+                         "token_scale": token_scale,
+                         **ui_updates})
                     if saved:
                         clear_agent_checkpoint(session_id)
                 except (OSError, TypeError, ValueError):
                     pass
 
-            def checkpoint_agent_runtime():
-                """DSH 风格步骤边界 checkpoint；失败不阻断继续生成。"""
+            def checkpoint_agent_runtime(force=False):
+                """DSH 风格步骤边界 checkpoint；失败不阻断继续生成。
+
+                完整 messages 可能达到数 MB；只在消息集合/压缩状态变化时落盘，
+                避免每个工具结果都重写大文件拖慢生成。
+                """
+                nonlocal last_checkpoint_signature
                 if not session_id or not messages:
                     return
-                save_agent_checkpoint(
+                signature = (
+                    len(messages),
+                    len(started_tool_calls),
+                    token_scale,
+                    bool(context_compacted),
+                    bool(_agent_runtime_current(session_id, agent_runtime)),
+                )
+                if not force and signature == last_checkpoint_signature:
+                    return
+                saved = save_agent_checkpoint(
                     session_id, messages,
                     {"last_time_context": time_context_at,
                      "context_snapshot": (None if context_compacted
@@ -4691,8 +5216,13 @@ class Handler(BaseHTTPRequestHandler):
                      "instruction_snapshot": (None if context_compacted
                                               else instruction_digest),
                      "instruction_paths": known_instruction_paths,
+                     "tool_catalog_snapshot": tool_catalog_names,
+                     "system_prompt_hash": system_prompt_hash,
+                     "tools_schema_hash": tools_schema_hash,
                      "token_scale": token_scale},
                     started_tool_calls)
+                if saved:
+                    last_checkpoint_signature = signature
 
             def drain_agent_steering():
                 """在步骤边界领取插话；只有运行中的轮次能收到。"""
@@ -4714,6 +5244,10 @@ class Handler(BaseHTTPRequestHandler):
             # 初始 user/上下文在进入第一个 step 前也先落 checkpoint。
             checkpoint_agent_runtime()
             while True:
+                if agent_cancelled():
+                    persist_agent_model_history()
+                    self._sse("done", {"text": "", "stopped": True})
+                    return
                 # DSH 的 steering 在最近步骤边界注入，不会打断正在流式输出的 token。
                 drain_agent_steering()
                 # 仿 DSH checkpoint-policy：派生下一次模型请求前先落盘当前轮次。
@@ -4753,13 +5287,15 @@ class Handler(BaseHTTPRequestHandler):
                     if compacted is not messages:
                         context_compacted = True
                         summary = str(compact_meta.get("summary") or "")
-                        if summary and summary != last_compaction_summary:
-                            last_compaction_summary = summary
+                        marker = summary or ("trim:" + str(compact_meta.get("mode") or ""))
+                        if marker != last_compaction_summary:
+                            last_compaction_summary = marker
                             self._sse("inject", {"items": [
                                 _compaction_injection_item(
                                     summary, auto=True,
                                     items=compact_meta.get("items"),
-                                    tokens=compact_meta.get("tokens"))]})
+                                    tokens=compact_meta.get("tokens"),
+                                    mode=compact_meta.get("mode"))]})
                     payload["messages"] = compacted
                     messages = compacted
                 elif context_tokens(messages, payload.get("tools"),
@@ -4789,13 +5325,15 @@ class Handler(BaseHTTPRequestHandler):
                         if compacted is not messages:
                             context_compacted = True
                             summary = str(compact_meta.get("summary") or "")
-                            if summary and summary != last_compaction_summary:
-                                last_compaction_summary = summary
+                            marker = summary or ("trim:" + str(compact_meta.get("mode") or ""))
+                            if marker != last_compaction_summary:
+                                last_compaction_summary = marker
                                 self._sse("inject", {"items": [
                                     _compaction_injection_item(
                                         summary, auto=True,
                                         items=compact_meta.get("items"),
-                                        tokens=compact_meta.get("tokens"))]})
+                                        tokens=compact_meta.get("tokens"),
+                                        mode=compact_meta.get("mode"))]})
                         payload["messages"] = compacted
                         messages = compacted
                     else:
@@ -4837,13 +5375,15 @@ class Handler(BaseHTTPRequestHandler):
                             if compacted is not messages:
                                 context_compacted = True
                                 summary = str(compact_meta.get("summary") or "")
-                                if summary and summary != last_compaction_summary:
-                                    last_compaction_summary = summary
+                                marker = summary or ("trim:" + str(compact_meta.get("mode") or ""))
+                                if marker != last_compaction_summary:
+                                    last_compaction_summary = marker
                                     self._sse("inject", {"items": [
                                         _compaction_injection_item(
                                             summary, auto=True,
                                             items=compact_meta.get("items"),
-                                            tokens=compact_meta.get("tokens"))]})
+                                            tokens=compact_meta.get("tokens"),
+                                            mode=compact_meta.get("mode"))]})
                             messages = compacted
                             if context_tokens(messages, tools, token_scale) < before:
                                 continue
@@ -4872,13 +5412,15 @@ class Handler(BaseHTTPRequestHandler):
                         if compacted is not messages:
                             context_compacted = True
                             summary = str(compact_meta.get("summary") or "")
-                            if summary and summary != last_compaction_summary:
-                                last_compaction_summary = summary
+                            marker = summary or ("trim:" + str(compact_meta.get("mode") or ""))
+                            if marker != last_compaction_summary:
+                                last_compaction_summary = marker
                                 self._sse("inject", {"items": [
                                     _compaction_injection_item(
                                         summary, auto=True,
                                         items=compact_meta.get("items"),
-                                        tokens=compact_meta.get("tokens"))]})
+                                        tokens=compact_meta.get("tokens"),
+                                        mode=compact_meta.get("mode"))]})
                         messages = compacted
                         if context_tokens(messages, tools, token_scale) < before:
                             continue
@@ -4892,6 +5434,8 @@ class Handler(BaseHTTPRequestHandler):
                 stream_error = ""
                 try:
                     for obj in ollama.iter_sse(resp):
+                        if agent_cancelled():
+                            break
                         if backend == "openai":
                             part = _usage_from_obj(obj)
                             if part:
@@ -4938,6 +5482,10 @@ class Handler(BaseHTTPRequestHandler):
                                 slot["function"]["arguments"] += fn["arguments"]
                 finally:
                     conn.close()
+                if agent_cancelled():
+                    persist_agent_model_history()
+                    self._sse("done", {"text": "".join(parts), "stopped": True})
+                    return
                 if stream_error:
                     if (backend == "openai" and overflow_retries < 1 and
                             _is_context_overflow_text(stream_error)):
@@ -4952,13 +5500,15 @@ class Handler(BaseHTTPRequestHandler):
                         if compacted is not messages:
                             context_compacted = True
                             summary = str(compact_meta.get("summary") or "")
-                            if summary and summary != last_compaction_summary:
-                                last_compaction_summary = summary
+                            marker = summary or ("trim:" + str(compact_meta.get("mode") or ""))
+                            if marker != last_compaction_summary:
+                                last_compaction_summary = marker
                                 self._sse("inject", {"items": [
                                     _compaction_injection_item(
                                         summary, auto=True,
                                         items=compact_meta.get("items"),
-                                        tokens=compact_meta.get("tokens"))]})
+                                        tokens=compact_meta.get("tokens"),
+                                        mode=compact_meta.get("mode"))]})
                         messages = compacted
                         if context_tokens(messages, tools, token_scale) < before:
                             continue
@@ -5029,17 +5579,17 @@ class Handler(BaseHTTPRequestHandler):
                                     tool_client = ensure_mcp_client(tool_server)
                                     server_clients[tool_server_id] = tool_client
                                 started_tool_calls.add(str(call.get("id") or ""))
-                                checkpoint_agent_runtime()
+                                save_agent_started_calls(
+                                    session_id, started_tool_calls)
                                 result = tool_client.call_tool(name, args, meta=agent_meta)
                                 text = mcp_client.tool_result_text(result)
                                 is_error = bool(result.get("isError")) if isinstance(result, dict) else False
                             except Exception as e:
                                 text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
                                 is_error = True
-                                if tool_server and ((tool_client is None or
-                                                     not tool_client.alive()) or any(
-                                        word in str(e) for word in
-                                        ("超时", "未运行", "无法连接", "断开"))):
+                                # 工具调用层异常通常意味着连接已失效；立即标记并重连，
+                                # 不等下一次工具调用或监控轮询。
+                                if tool_server:
                                     mcp_mark_unhealthy(tool_server.get("id"), text)
                         self._sse("tool_result", {"name": name, "text": text,
                                                    "index": indexes[i],
@@ -5048,19 +5598,19 @@ class Handler(BaseHTTPRequestHandler):
                                          "tool_call_id": call.get("id") or f"call_{i}",
                                          "content": text})
                         round_results.append((name, text))
-                        # DSH pre-step checkpoint：工具结果也尽快持久化。
-                        checkpoint_agent_runtime()
-                    # Ollama/Qwen 在“纯 tool 结果”轮次里会丢失最新 user；
-                    # 把原始请求和工具结果再次放进最新的 user，避免上下文截断后
-                    # 模型只看到一句“请继续”而看不到工具结果。
-                    result_text = "\n\n".join(
-                        f"【{name}】\n{text}" for name, text in round_results)
-                    messages.append({"role": "user", "content":
-                        f"用户请求：{user_query}\n\n"
-                        f"工具执行结果：\n{result_text}\n\n"
-                        "请根据以上工具结果继续完成用户请求。"})
+                    # DSH/OpenAI 兼容请求在 tool 结果后直接继续下一步请求，
+                    # 不额外追加一条重复所有工具结果的 user 消息；那会把
+                    # 每轮工具结果再写一遍，既膨胀上下文又拉低 prompt cache。
+                    # 只有本地 Ollama/Qwen 的续跑兼容逻辑需要这条提示。
+                    if backend != "openai":
+                        result_text = "\n\n".join(
+                            f"【{name}】\n{text}" for name, text in round_results)
+                        messages.append({"role": "user", "content":
+                            f"用户请求：{user_query}\n\n"
+                            f"工具执行结果：\n{result_text}\n\n"
+                            "请根据以上工具结果继续完成用户请求。"})
                     # DSH：工具触碰文件后，重新发现 cwd→文件之间的嵌套 AGENTS.md/
-                    # CLAUDE.md；只有内容变化时才追加一条替换快照。
+                    # CLAUDE.md；只有内容变化时才追加新快照（旧快照保留，保证缓存前缀）。
                     if touched_paths:
                         for path in touched_paths:
                             if path not in known_instruction_paths:
@@ -5087,6 +5637,10 @@ class Handler(BaseHTTPRequestHandler):
                                         self._sse("inject", {"items": late_items})
                                 except (OSError, TypeError, ValueError):
                                     pass
+                    if agent_cancelled():
+                        persist_agent_model_history()
+                        self._sse("done", {"text": "", "stopped": True})
+                        return
                     continue
                 text = "".join(parts)
                 # 轮次即将结束：先关闭插话接收，再领取最后一次到达的插话，
@@ -5107,6 +5661,10 @@ class Handler(BaseHTTPRequestHandler):
                     if totals:
                         done["session_usage"] = totals
                 if session_id:
+                    # 先发一个无副作用事件探测 SSE 是否还活着；客户端已刷新/
+                    # 关闭时这里会把 _sse_client_gone 置位，随后把最终回答补进
+                    # UI history，保证下次打开还能看到结果。
+                    self._sse("keepalive", {})
                     persist_agent_model_history(text)
                 self._sse("done", done)
                 return
