@@ -53,7 +53,7 @@
 | 配置 | 在表单里改 `properties\*.properties`，保存时保留注释与键顺序 |
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
-| 版权鸣谢 | 列出前端第三方组件、版本、许可证和本地许可证文件 |
+| 版权鸣谢 | 列出前端第三方组件、版本、许可证和本地许可证文件；并鸣谢设计参考 DSH 及附 MIT 许可证 |
 
 > **关掉 `start.bat` 的 cmd 窗口 = 退出**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
@@ -661,7 +661,7 @@ properties\             四个训练配置
 res\                    语料目录（不进版本库）
 model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\ + .sha256）
                         每个目录含 config.json / model.safetensors / chars.json / meta.json
-.cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体（目录纳入版本控制，内容忽略）
+.cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（目录纳入版本控制，内容忽略）
 .ai_res\                AI 临时目录（不进版本库，不参与训练）
 THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
 ```
@@ -970,8 +970,23 @@ Ollama 配置的聊天请求超时为 600 秒，其他 API 供应商为 300 秒�
 `top_provider.context_length` 等字段；读不到时内部按保守 budget 运行，但界面显示“未知（供应商默认）”。
 请求历史会按上下文预留输出空间后压缩：按 DSH 的 80% 阈值和 16% 近期保留预算，优先把
 旧历史替换为检查点摘要；摘要请求复用原 system prompt、tools 和旧消息前缀，只把压缩指令
-追加在末尾，尽量命中原有 prompt cache。压缩前会修剪超大的工具结果；摘要失败时退回确定性
-裁剪，并保持 `tool_calls` / `tool_result` 成对。上下文溢出错误会先强制压缩并重试一次。
+追加在末尾，尽量命中原有 prompt cache。压缩前会按 DSH 的 8192 字符阈值做工具结果
+head/middle/tail 修剪（保留头 4096 + 尾 1024 字符）；摘要失败时退回确定性裁剪，并保持
+`tool_calls` / `tool_result` 成对。上下文溢出错误会先强制压缩并重试一次。
+中文/非 ASCII 文本先按约 1 字符/token 保守估算；provider 返回 `prompt_tokens` 后，再用实际值
+平滑校准 `token_scale`（仿 DSH 的 usage 基线），下一轮压力估算使用校准系数。
+每次请求还会把 `max_tokens` 压到“上下文上限 − 当前输入 − 安全余量”，作为最后一道保险。
+压缩和上下文溢出重试生成的摘要会作为 DSH 风格的「上下文压缩」marker 显示：折叠时显示压缩项数
+和估算 token，展开后用 Markdown 显示摘要；手动 `/compact` 也显示同样的 marker。
+Agent 运行中可以用 Enter 排队发送，用 Ctrl+Enter 插话发送；输入内容后主按钮旁会出现
+【排队】【插话】两个按钮，主按钮仍用于停止。插话在最近步骤边界注入当前轮次，
+排队消息在当前轮次结束后自动发送；输入框上方会显示排队消息，支持编辑、删除或转成插话。
+被用户停止、页面关闭或出错中断的轮次会把已经完成的用户消息、工具调用/结果写回
+`model_history`，缺失的 tool 结果会补 DSH 风格的 `TOOL_NOT_STARTED` /
+`TOOL_OUTCOME_UNKNOWN` 结果，下一轮不会丢掉中断段；UI 里没有最终回答但
+已有工具/思考步骤的轮次也会保存，重开会话仍能看到。
+Agent 每个模型/工具步骤边界还会把 `messages` 原子写入 `.cache/agent_runtime/<会话>.json`；
+正常结束清理，进程被强杀时下一次请求优先从该 checkpoint 恢复（仿 DSH 的持久化 checkpoint）。
 Agent 输入框支持 `/compact`，也可以从输入框【＋】→「压缩上下文」执行同样的手动压缩。
 注意 Agent 的“输出达到 max_tokens 上限”是单轮输出上限，不是上下文上限。
 输入区不再有“新对话”按钮，统一从左侧栏或收起后的侧栏【＋】新建会话。

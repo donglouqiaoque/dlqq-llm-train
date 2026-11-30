@@ -141,7 +141,7 @@ web/                    frontend, served by webui.py (no separate web server)
 properties/             four training configs (open-sourced, comments written for outsiders)
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
-.cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media (contents ignored; hidden on Windows)
+.cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media, Agent runtime checkpoints (contents ignored; hidden on Windows)
 THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
 ```
 
@@ -215,7 +215,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/openai/test` | detect only the selected API (draft allowed); saved configs also update status and return model/thinking capability |
 | POST | `/api/openai/model` | save one model's manual capability overrides (context, output, tools, input types, reasoning levels) |
 | GET | `/api/sessions` | session list; `?id=` returns one; `?id=&history_page=1&history_turns=5&history_before=<n>` returns the latest 5 user turns plus `history_total` / `history_start` / `history_has_more` / user-turn `history_outline` (legacy `history_limit=<messages>` is still accepted); `?kind=chat\|agent&workspace=` filters |
-| POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list and `mcp_tools` stores each server's tool selection; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
+| POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace, queued messages `queue`); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list and `mcp_tools` stores each server's tool selection; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
 | POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/dsh_imports/<session>/media` and served lazily by `GET /session-media/<session>/<file>` |
 | POST | `/api/sessions/delete` | delete a session (also removes its attachment cache folder) |
 | POST | `/api/sessions/rename` | rename a session |
@@ -228,7 +228,8 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select |
-| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot messages, describing the new context and its “first injection / updated / new snapshot” tag |
+| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot messages, describing the new context and its “first injection / updated / new snapshot” tag; compaction summaries also arrive as `inject.items` with `kind=compaction`; `steer` reports an interjection delivered at a step boundary |
+| POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts`; returns `accepted=true, placement=steering` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it |
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
 | GET | `/api/train/status` `train/log` | training state and incremental log |
 | GET | `/api/server/status` | bridge state and port |
@@ -330,7 +331,15 @@ history is replaced by a checkpoint summary; the summary request reuses the orig
 tools and old-message prefix, appending the compaction instruction at the end so the provider's
 warm prefix can still be reused. Oversized tool results are pruned first; if summarization fails the
 code falls back to tool-group-safe trimming, keeping `tool_calls` / `tool_result` paired. A
-context-overflow error forces one compact-and-retry. Agent's composer accepts `/compact`, and the
+context-overflow error forces one compact-and-retry. Under pressure the DSH tool-result-pruner
+policy runs first (8192-character threshold, 4096 head + 1024 tail) before deciding whether a
+summary is still needed. Chinese/non-ASCII text is estimated conservatively at about one token per
+character; provider `prompt_tokens` smoothly calibrates a `token_scale` used by the next pressure
+estimate (modeled on the DSH token-meter usage baseline), and `max_tokens` is capped to
+`context window − current input − safety margin`. Compaction and overflow-retry summaries are
+shown through `inject.items` (`kind=compaction`) as a DSH-style marker: collapsed it shows the
+compacted item count and estimated tokens; expanding renders the summary as Markdown. Manual
+`/compact` shows the same marker. Agent's composer accepts `/compact`, and the
 same manual compaction is reachable from **＋ → Compact context**. Agent's `max_tokens` defaults to
 256K (a model output field wins, bounded by context); it is a per-response output cap, not the
 context limit. A status bar below the Chat / Agent composer shows an estimated context ring, cache
@@ -381,7 +390,23 @@ request copy via `_resolve_dsh_media_messages` and are not written back. `GET /a
 does not return `model_history`. The target workspace comes from the request `workspace_id`;
 without it, `header.cwd` is matched against registered workspaces and then the default workspace
 is used. `dsh_import` metadata must survive normal save/move and be removed with its media folder
-on delete. With tools it loops over
+on delete. A running Agent accepts Enter to queue and Ctrl+Enter to steer: queued messages are
+kept in the front-end session state and saved with the session, then sent automatically after the
+turn completes; queued rows can be edited, removed, or turned into steering. Steering goes
+through `POST /api/agent/inbox` into the in-memory inbox, and the backend appends the user message
+at the nearest step boundary and emits an SSE `steer` event rendered as a user-interjection card.
+Just before a turn finishes it stops accepting steering and drains the last accepted item; any
+still-rejected interjection is converted to a queued message by the client. Stop, page close,
+stream errors, and context-overflow failures all pass through one persistence helper that writes
+completed user messages, tool calls and tool results back to `model_history`, synthesizing
+DSH-style `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results so the next turn does not lose the
+interrupted segment. UI turns with tool/thinking steps but no final answer also persist their
+`steps`. At every model/tool step boundary the current `messages` are atomically written to
+`.cache/agent_runtime/<session>.json` (a DSH-style checkpoint); normal completion/error persistence
+removes it, while a hard crash lets the next request compare it with the stored `model_history` and
+recover the in-flight messages. A saved
+`model_history` never auto-replays unfinished model/tool work, but its context is retained.
+With tools it loops over
 `tool_calls → tools/call → tool result` until the model stops requesting tools; the fixed
 8-round cap is removed and the user can stop at any time;
 each round uses SSE, the final answer streams token by token; the turn header shows status and

@@ -91,6 +91,12 @@ ATTACHMENT_PRUNE_AT = 0.0
 DSH_IMPORT_DIR = os.path.join(CACHE_DIR, "dsh_imports")
 DSH_IMPORT_MAX_ZIP = 320 * 1024 * 1024
 DSH_MEDIA_PREFIX = "/session-media/"
+# Agent 运行时 sidecar：仿 DSH 的 checkpoint，在每个模型/工具步骤边界把当前
+# model_history 原子写盘；进程被强杀时下一次请求可以据此恢复。
+AGENT_RUNTIME_DIR = os.path.join(CACHE_DIR, "agent_runtime")
+# 正在运行的 Agent 会话收件箱：插话在步骤边界注入；空闲会话由前端转为排队。
+AGENT_INBOX = {}
+AGENT_INBOX_LOCK = threading.Lock()
 STATE = {"token": "", "started": time.time(), "train": None, "server": None}
 
 
@@ -633,6 +639,63 @@ def _strip_ui_messages(messages):
     return clean
 
 
+def _repair_interrupted_tool_results(messages, started_call_ids=None):
+    """持久化中断轮次前补齐缺失的 tool 结果。
+
+    DSH 会把已发出的工具调用和中断结果都保留在事件日志里；这里不能把
+    assistant(tool_calls) 单独写进 model_history，否则下一次请求缺少配对的
+    tool 消息，DeepSeek/OpenAI 会拒绝整个历史。只补内部占位，不显示到 UI。
+    已开始执行和未开始执行的工具使用 DSH 的不同措辞，避免模型把可能已有
+    副作用的调用当成未执行而盲目重试。
+    """
+    started = {str(x) for x in (started_call_ids or [])}
+    started_text = (
+        "The tool call was interrupted after it was recorded, but no result was "
+        "durably recorded. Its outcome is unknown. Decide whether to retry from "
+        "the tool semantics: retry only if the operation is read-only or idempotent; "
+        "if it may have side effects, first verify external state or ask the user. "
+        "Do not retry blindly."
+    )
+    not_started_text = (
+        "The tool call was interrupted before the Harness recorded it as started. "
+        "Retry it if it is still needed."
+    )
+    out = []
+    i = 0
+    total = len(messages or [])
+    while i < total:
+        msg = messages[i]
+        out.append(msg)
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant"
+                and isinstance(msg.get("tool_calls"), list)
+                and msg["tool_calls"]):
+            i += 1
+            continue
+        call_ids = []
+        for call in msg["tool_calls"]:
+            if isinstance(call, dict):
+                call_id = str(call.get("id") or "")
+                if call_id and call_id not in call_ids:
+                    call_ids.append(call_id)
+        j = i + 1
+        seen = set()
+        while j < total and isinstance(messages[j], dict) \
+                and messages[j].get("role") == "tool":
+            out.append(messages[j])
+            seen.add(str(messages[j].get("tool_call_id") or ""))
+            j += 1
+        for call_id in call_ids:
+            if call_id in seen:
+                continue
+            out.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": started_text if call_id in started else not_started_text,
+            })
+        i = j
+    return out
+
+
 def _media_data_url(path):
     try:
         with open(path, "rb") as f:
@@ -770,6 +833,27 @@ def save_session(body):
     server_value = str(body.get("server") or "").strip()
     if not server_value and mcp_servers:
         server_value = mcp_servers[0]
+    if "queue" in body:
+        raw_queue = body.get("queue")
+    else:
+        raw_queue = (old or {}).get("queue") or []
+    queue = []
+    if isinstance(raw_queue, list):
+        for item in raw_queue[:100]:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if not isinstance(content, (str, list)):
+                continue
+            entry = {
+                "text": str(item.get("text") or "")[:8000],
+                "content": content,
+                "ts": str(item.get("ts") or ""),
+            }
+            images = item.get("images")
+            if isinstance(images, list):
+                entry["images"] = [str(x) for x in images[:8] if isinstance(x, str)]
+            queue.append(entry)
     if "tools" in body and isinstance(body.get("tools"), list):
         flat_tools = body.get("tools")
     else:
@@ -784,6 +868,7 @@ def save_session(body):
         "created_at": (old or {}).get("created_at") or now,
         "updated_at": now,
         "history": history,
+        "queue": queue,
         "config": str(body.get("config") or ""),
         "model": str(body.get("model") or ""),
         "server": server_value,
@@ -798,6 +883,8 @@ def save_session(body):
         "last_usage": (old or {}).get("last_usage"),
         "usage_totals": (old or {}).get("usage_totals"),
         "last_time_context": (old or {}).get("last_time_context"),
+        # 仿 DSH tokenMeter 的 provider usage 校准系数；普通保存不能覆盖。
+        "token_scale": (old or {}).get("token_scale"),
         # DSH 风格上下文快照：前端保存会话时不能覆盖后端刚写入的基线/摘要。
         "context_snapshot": (old or {}).get("context_snapshot"),
         "instruction_snapshot": (old or {}).get("instruction_snapshot"),
@@ -806,6 +893,8 @@ def save_session(body):
         "instruction_paths": (old or {}).get("instruction_paths"),
         # DSH 导入元数据（原工作区、media 清单）不能在前端普通保存时丢失。
         "dsh_import": (old or {}).get("dsh_import"),
+        # 旧会话一次性恢复记录也保留，方便追溯恢复过哪些中断段。
+        "recovered_context": (old or {}).get("recovered_context"),
     }
     path = _session_path(sid)
     with SESSION_LOCK:
@@ -841,6 +930,7 @@ def delete_session(sid):
                 return False
     cleanup_attachments(sid)
     cleanup_dsh_import(sid)
+    clear_agent_checkpoint(sid)
     return True
 
 
@@ -849,7 +939,7 @@ def save_session_model_history(sid, messages, updates=None):
     clean = _strip_ui_messages([m for m in messages or [] if isinstance(m, dict)])
     path = _session_path(sid)
     if not path or not clean:
-        return
+        return False
     with SESSION_LOCK:
         data = load_session(sid) or {"id": sid, "kind": "agent"}
         data["model_history"] = clean
@@ -859,11 +949,93 @@ def save_session_model_history(sid, messages, updates=None):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            return True
         except OSError:
-            pass
+            return False
 
 
-def _session_public_meta(data):
+def _agent_checkpoint_path(sid):
+    sid = _session_id(sid or "")
+    if not sid:
+        return None
+    return os.path.join(AGENT_RUNTIME_DIR, sid + ".json")
+
+
+def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
+    """仿 DSH checkpoint：在模型/工具步骤边界保存运行中的 model_history。
+
+    不写完整 session（导入会话可达几十 MB），只写体积小得多的 messages sidecar；
+    正常结束时会清理；进程被强杀时留下，下次请求由 load_agent_checkpoint 恢复。
+    """
+    if not sid or not isinstance(messages, list):
+        return False
+    path = _agent_checkpoint_path(sid)
+    if not path:
+        return False
+    clean = _strip_ui_messages([m for m in messages if isinstance(m, dict)])
+    if not clean:
+        return False
+    data = {
+        "session_id": sid,
+        "saved_at": time.time(),
+        "messages": clean,
+        "started_tool_calls": sorted(str(x) for x in (started_call_ids or [])),
+        "updates": updates if isinstance(updates, dict) else {},
+    }
+    try:
+        ensure_cache_dir()
+        os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def load_agent_checkpoint(sid):
+    path = _agent_checkpoint_path(sid or "")
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+        return None
+    return data
+
+
+def clear_agent_checkpoint(sid):
+    path = _agent_checkpoint_path(sid or "")
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _messages_are_prefix(short, long):
+    """判断 checkpoint 是否只是 session 已有历史的旧前缀。
+
+    用于避免“正常结束但 checkpoint 清理失败”时把更旧的快照盖回新历史；
+    崩溃留下的 checkpoint 通常会多出未保存的用户/工具消息，不是旧前缀。
+    """
+    if not isinstance(short, list) or not isinstance(long, list):
+        return False
+    if len(short) > len(long):
+        return False
+    for left, right in zip(short, long):
+        if not isinstance(left, dict) or not isinstance(right, dict):
+            return False
+        for key in ("role", "content", "tool_calls", "tool_call_id"):
+            if json.dumps(left.get(key), ensure_ascii=False, sort_keys=True) != \
+                    json.dumps(right.get(key), ensure_ascii=False, sort_keys=True):
+                return False
+    return True
     """保存/改名/移动接口只回传会话元数据，避免回传整段历史或 model_history。"""
     if not isinstance(data, dict):
         return None
@@ -2088,13 +2260,22 @@ def _context_strip_images(value):
     return value
 
 
-def context_tokens(messages, tools=None):
-    """按 4 字符/token 估算实际请求压力；图片按固定视觉 token 计。"""
+def context_tokens(messages, tools=None, scale=1.0):
+    """按保守字符估算实际请求压力；图片按固定视觉 token 计。
+
+    ASCII 约 4 字符/token，但中文/非 ASCII 往往接近 1 字符/token。
+    旧实现统一按 4 字符估算会严重低估中文会话，导致 overflow 前不触发压缩。
+    scale 来自 provider 上报的 prompt token 与本次估算的比值，仿 DSH 用
+    usage 基线校准启发式误差；调用方可以传入自有系数。
+    """
     try:
         clean = _context_strip_images(messages or [])
         text = json.dumps(clean, ensure_ascii=False)
         if tools:
             text += json.dumps(tools, ensure_ascii=False)
+        non_ascii = len(text) - len(text.encode("ascii", "ignore"))
+        ascii_chars = len(text) - non_ascii
+        text_tokens = (ascii_chars + 3) // 4 + non_ascii
         images = 0
         stack = [messages or []]
         while stack:
@@ -2106,7 +2287,12 @@ def context_tokens(messages, tools=None):
                     images += 1
                 else:
                     stack.extend(value.values())
-        return max(1, (len(text) + 3) // 4 + images * 1200)
+        estimate = text_tokens + images * 1200
+        try:
+            scale = float(scale)
+        except (TypeError, ValueError):
+            scale = 1.0
+        return max(1, int(round(estimate * max(0.25, min(4.0, scale)))))
     except (TypeError, ValueError):
         return 1
 
@@ -2554,9 +2740,48 @@ def _open_chat_stream(api, payload, timeout):
 
 
 
-def _trim_for_context(messages, context, reserve=256000):
+def _context_safety(context):
+    """给字符估算误差和 provider 计数预留安全余量；小上下文不要吞掉整段历史。"""
+    try:
+        context = int(context or 0)
+    except (TypeError, ValueError):
+        context = 0
+    return min(65536, max(2048, int(context * 0.0625)))
+
+
+def _prune_surface_tool_results(messages, threshold=8192,
+                                head_chars=4096, tail_chars=1024):
+    """按 DSH compaction-tool-result-pruner 的 head/middle/tail 策略裁剪工具结果。
+
+    只在上下文压力已经超过阈值时调用；返回新的消息列表，不修改调用方原列表。
+    预览、代码和 diff 的开头 4096 字 + 结尾 1024 字保留，中间替换为固定标记。
+    """
+    changed = False
+    out = []
+    for msg in messages or []:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            out.append(msg)
+            continue
+        content = msg.get("content")
+        if not isinstance(content, str) or len(content) <= threshold:
+            out.append(msg)
+            continue
+        item = dict(msg)
+        item["content"] = (
+            content[:head_chars]
+            + "\n\n[... tool result middle pruned ...]\n\n"
+            + content[-tail_chars:]
+        )
+        out.append(item)
+        changed = True
+    return out if changed else messages
+
+
+def _trim_for_context(messages, context, reserve=256000, scale=1.0):
     """按保守字符数裁剪历史；以工具调用组为单位，保留 system 和最近消息。"""
-    budget = max(1024, int(context) - reserve)
+    # 预留输出之外再留安全余量：provider 的实际 token 计数通常比字符估算略高，
+    # 只按 context - output 裁剪仍可能在“输入 + max_tokens”处超限。
+    budget = max(1024, int(context) - int(reserve) - _context_safety(context))
     if not messages:
         return messages
     groups = _message_groups(messages)
@@ -2564,9 +2789,9 @@ def _trim_for_context(messages, context, reserve=256000):
               and g[0].get("role") == "system"]
     rest = [g for g in groups if g not in system]
     kept = []
-    used = sum(context_tokens([m for m in g]) for g in system)
+    used = sum(context_tokens([m for m in g], scale=scale) for g in system)
     for group in reversed(rest):
-        n = context_tokens([m for m in group])
+        n = context_tokens([m for m in group], scale=scale)
         if used + n > budget and kept:
             break
         kept.append(group)
@@ -2620,8 +2845,10 @@ def _group_text(group):
     return "\n\n".join(parts)
 
 
-def _prune_old_tool_results(old_groups, max_chars=24000):
+def _prune_old_tool_results(old_groups, max_chars=8192):
     """压缩摘要前截断过大的工具结果，保留头尾便于模型理解。"""
+    head = 4096
+    tail = 1024
     for group in old_groups:
         for msg in group:
             if not isinstance(msg, dict) or msg.get("role") != "tool":
@@ -2629,15 +2856,13 @@ def _prune_old_tool_results(old_groups, max_chars=24000):
             text = _message_content_text(msg)
             if len(text) <= max_chars:
                 continue
-            head = max_chars // 3
-            tail = max_chars - head
-            msg["content"] = (text[:head] + "\n\n[工具结果过长，中间部分已省略]\n\n"
+            msg["content"] = (text[:head] + "\n\n[... tool result middle pruned ...]\n\n"
                               + text[-tail:])
     return old_groups
 
 
-def _summary_history(api, upstream, old_messages, max_output=8192,
-                     prefix=None, tools=None):
+def _summary_history(api, upstream, old_messages, max_output=65536,
+                     prefix=None, tools=None, context=None, scale=1.0):
     """用原请求前缀 + 旧历史 + 末尾压缩指令生成摘要，尽量复用 prompt cache。"""
     if not api or not old_messages:
         return ""
@@ -2647,19 +2872,57 @@ def _summary_history(api, upstream, old_messages, max_output=8192,
     instruction = {
         "role": "user",
         "content": (
-            "You are now acting as a compaction engine for this AI assistant. "
+            "You are now acting as a compaction engine for this AI coding assistant. "
             "Condense the conversation ABOVE into a structured checkpoint that lets "
-            "another model resume the work without losing essential context.\n\n"
-            "Output only Markdown with these sections, in order:\n"
-            "## Primary Request and Intent\n## Key Technical Concepts\n## Files and Code\n"
-            "## Errors and Fixes\n## Pending Jobs\n## Current Work\n## Next Step\n"
-            "## Critical Context\n\n"
-            "Rules: keep exact file paths, commands, error strings and identifiers; "
-            "do not invent facts; omit full code/diffs/repeated logs; output only the "
-            "checkpoint text and do not call any tool."
+            "another model resume the work with no loss of essential context.\n\n"
+            "Output EXACTLY the Markdown structure below: keep every section, in order. "
+            "Use terse bullets, not prose paragraphs. Write \"(none)\" for an empty "
+            "section — never drop a section.\n\n"
+            "## Primary Request and Intent\n"
+            "- [the user's original and evolving goals; quote verbatim where the "
+            "exact wording matters]\n\n"
+            "## Key Technical Concepts\n"
+            "- [technologies, frameworks, patterns, and conventions in play]\n\n"
+            "## Files and Code\n"
+            "- [exact path: why it matters, key changes or snippets]\n\n"
+            "## Errors and Fixes\n"
+            "- [error: how it was resolved, plus any related user feedback]\n\n"
+            "## Pending Jobs\n"
+            "- [explicitly requested work not yet completed]\n\n"
+            "## Current Work\n"
+            "- [precisely what was in progress at this checkpoint]\n\n"
+            "## Next Step\n"
+            "- [the single next action, directly in line with the most recent "
+            "request, or \"(none)\"]\n\n"
+            "## Critical Context\n"
+            "- [decisions and their rationale, constraints, user preferences, open "
+            "questions, data needed to continue]\n\n"
+            "Rules:\n"
+            "- Write concise English engineering prose. Preserve exact file paths, "
+            "commands, error strings, identifiers, numeric values, function "
+            "signatures, and syntax fragments.\n"
+            "- Capture user feedback and explicit instructions faithfully, "
+            "especially corrections.\n"
+            "- Do NOT mention this summarization request or that the context was "
+            "compacted.\n"
+            "- Output only the checkpoint text: do not call any tool or take any "
+            "other action.\n"
+            "- If the conversation already contains a <compacted-summary> block, it "
+            "is a PRIOR checkpoint. Do not copy it forward verbatim: preserve "
+            "still-true facts, drop stale ones, and merge newer information into a "
+            "single consolidated summary under the same structure."
         ),
     }
     payload_messages = list(prefix or []) + old + [instruction]
+    # 摘要请求本身也必须装得进上下文；否则摘要失败会退化为无摘要裁剪。
+    if context:
+        try:
+            context = int(context)
+        except (TypeError, ValueError):
+            context = 0
+        if context > 0:
+            payload_messages = _trim_for_context(
+                payload_messages, context, max_output, scale=scale)
     payload = {"model": upstream, "stream": False,
                "messages": payload_messages, "max_tokens": max_output}
     if tools:
@@ -2675,43 +2938,75 @@ def _summary_history(api, upstream, old_messages, max_output=8192,
             return ""
         data = json.loads(raw)
         choice = (data.get("choices") or [{}])[0]
+        # DSH 对 max-token 截断的摘要 fail closed，避免把不完整 checkpoint 注入。
+        if choice.get("finish_reason") == "length":
+            return ""
         return str((choice.get("message") or {}).get("content") or "").strip()
     except Exception:
         return ""
 
 
 def compact_for_context(api, upstream, messages, context, output, tools=None,
-                        force=False):
-    """上下文压缩：优先摘要旧历史；失败时退回确定性裁剪。"""
+                        force=False, meta=None, scale=1.0):
+    """上下文压缩：优先摘要旧历史；失败时退回确定性裁剪。
+
+    ``meta`` 可选，用于把实际生成的摘要交给界面展示；不参与压缩本身。
+    """
+    if isinstance(meta, dict):
+        meta.clear()
     context = max(1024, int(context or 1000000))
     output = max(0, int(output or 256000))
     threshold = max(1024, min(int(context * 0.8),
-                             context - output - 65536))
-    if not force and context_tokens(messages, tools) <= threshold:
+                             context - output - _context_safety(context)))
+    current_tokens = context_tokens(messages, tools, scale)
+    if current_tokens <= threshold and not force:
         return messages
+    # DSH 在压力/溢出时先做确定性的工具结果 head/middle/tail 裁剪，再决定是否
+    # 需要摘要；裁剪若已降到阈值以下，就不再消耗一次摘要请求。
+    if current_tokens > threshold:
+        pruned = _prune_surface_tool_results(messages)
+        if pruned is not messages:
+            messages = pruned
+            current_tokens = context_tokens(messages, tools, scale)
+            if isinstance(meta, dict):
+                meta["pruned"] = True
+            if current_tokens <= threshold and not force:
+                if isinstance(meta, dict):
+                    meta["mode"] = "prune"
+                return messages
     groups = _message_groups(messages)
     system = [m for m in groups if m and isinstance(m[0], dict)
               and m[0].get("role") == "system"]
     rest = [g for g in groups if g not in system]
     if len(rest) < 2:
-        return _trim_for_context(messages, context, output)
+        if isinstance(meta, dict):
+            meta["mode"] = "trim"
+        return _trim_for_context(messages, context, output, scale=scale)
     retain = max(2048, int(max(0, context - output) * 0.16))
     keep = []
     used = 0
     for group in reversed(rest):
-        n = context_tokens([m for m in group])
+        n = context_tokens([m for m in group], scale=scale)
         if used + n > retain and keep:
             break
         keep.append(group)
         used += n
     keep.reverse()
     old = rest[:len(rest) - len(keep)]
+    shadowed_items = sum(len(group) for group in old)
+    shadowed_tokens = sum(context_tokens([m for m in group], scale=scale)
+                          for group in old)
+    # 复制旧消息后再修剪工具结果，不能修改调用方仍需持久化的 messages。
+    old = [[dict(m) for m in group] for group in old]
     old = _prune_old_tool_results(old)
     prefix = system[0] if system else []
-    summary = _summary_history(api, upstream, old, prefix=prefix, tools=tools)
+    summary = _summary_history(api, upstream, old, prefix=prefix,
+                               tools=tools, context=context, scale=scale)
     if not summary:
-        return _trim_for_context(messages, context, output)
-    summary = summary[:16000]
+        if isinstance(meta, dict):
+            meta["mode"] = "trim"
+        return _trim_for_context(messages, context, output, scale=scale)
+    summary = summary[:48000]
     tail = [m for group in keep for m in group]
     out = list(prefix) + [{
         "role": "user",
@@ -2724,9 +3019,33 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
             "<compacted-summary>\n" + summary + "\n</compacted-summary>"
         ),
     }] + tail
-    if not force and context_tokens(out, tools) >= context_tokens(messages, tools):
-        return _trim_for_context(messages, context, output)
+    if not force and context_tokens(out, tools, scale) >= context_tokens(
+            messages, tools, scale):
+        if isinstance(meta, dict):
+            meta["mode"] = "trim"
+        return _trim_for_context(messages, context, output, scale=scale)
+    if isinstance(meta, dict):
+        meta["mode"] = "summary"
+        meta["summary"] = summary
+        meta["items"] = shadowed_items
+        meta["tokens"] = shadowed_tokens
     return out
+
+
+def _compaction_injection_item(summary, auto=True, items=None, tokens=None):
+    """把压缩摘要作为可见的 DSH 风格 compaction marker。"""
+    return {
+        "kind": "compaction",
+        "label": "Context compaction",
+        "content": str(summary or ""),
+        "added": True,
+        "tag": "压缩摘要" if auto else "手动压缩",
+        "items": int(items or 0),
+        "tokens": int(tokens or 0),
+        "note": ("自动压缩旧上下文后生成，后续请求使用该摘要代替被压缩的历史。"
+                 if auto else
+                 "手动压缩上下文后生成，后续请求使用该摘要代替被压缩的历史。"),
+    }
 
 
 def _is_context_overflow_text(text):
@@ -2736,6 +3055,90 @@ def _is_context_overflow_text(text):
         "too many tokens", "token limit", "context length", "reduce the length",
         "maximum number of tokens",
     ))
+
+
+def _agent_runtime_register(session_id):
+    """登记正在运行的 Agent，供插话接口查找；一轮结束即移除。"""
+    if not session_id:
+        return None
+    previous = None
+    with AGENT_INBOX_LOCK:
+        previous = AGENT_INBOX.get(session_id)
+    if previous is not None:
+        # 同一会话已有旧请求在收尾（例如用户刚停止后马上发下一条）：
+        # 等它把中断上下文写回 model_history，避免新轮次读到旧检查点。
+        previous.get("done", threading.Event()).wait(timeout=2.0)
+    runtime = {
+        "session_id": session_id,
+        "inbox": [],
+        "accepting": True,
+        "done": threading.Event(),
+    }
+    with AGENT_INBOX_LOCK:
+        AGENT_INBOX[session_id] = runtime
+    return runtime
+
+
+def _agent_runtime_unregister(session_id, runtime=None):
+    if not session_id:
+        return
+    with AGENT_INBOX_LOCK:
+        current = AGENT_INBOX.get(session_id)
+        if runtime is None or current is runtime:
+            AGENT_INBOX.pop(session_id, None)
+        if runtime is not None:
+            runtime.get("done", threading.Event()).set()
+
+
+def _agent_runtime_current(session_id, runtime):
+    """当前轮次是否仍是该会话的最新运行时；旧请求收尾不能覆盖新轮次。"""
+    if not session_id or runtime is None:
+        return True
+    with AGENT_INBOX_LOCK:
+        return AGENT_INBOX.get(session_id) is runtime
+
+
+def _agent_runtime_deactivate(session_id, runtime=None):
+    """轮次即将结束时停止接收插话，接口会返回 false 让前端转为排队。"""
+    if not session_id:
+        return
+    with AGENT_INBOX_LOCK:
+        current = AGENT_INBOX.get(session_id)
+        if runtime is None or current is runtime:
+            if current is not None:
+                current["accepting"] = False
+
+
+def _agent_steer(session_id, content, ts=""):
+    """把插话放入正在运行轮次的下一步收件箱；空闲/已结束返回 False。"""
+    if not session_id or content in (None, "", []):
+        return False
+    with AGENT_INBOX_LOCK:
+        runtime = AGENT_INBOX.get(session_id)
+        if runtime is None or not runtime.get("accepting"):
+            return False
+        runtime["inbox"].append({"content": content, "ts": str(ts or "")})
+        return True
+
+
+def _agent_take_steering(session_id):
+    if not session_id:
+        return []
+    with AGENT_INBOX_LOCK:
+        runtime = AGENT_INBOX.get(session_id)
+        if runtime is None or not runtime.get("inbox"):
+            return []
+        items = runtime["inbox"]
+        runtime["inbox"] = []
+        return items
+
+
+def _agent_pending_steering(session_id):
+    if not session_id:
+        return 0
+    with AGENT_INBOX_LOCK:
+        runtime = AGENT_INBOX.get(session_id)
+        return len(runtime.get("inbox") or []) if runtime else 0
 
 
 def _is_deepseek_api(api):
@@ -3280,6 +3683,18 @@ class Handler(BaseHTTPRequestHandler):
                 reg = load_workspace_registry()
                 self._json({"ok": True, "workspace": w,
                             "workspaces": reg.get("workspaces") or []})
+            elif path == "/api/agent/inbox":
+                sid = _session_id(body.get("session_id") or body.get("id"))
+                if not sid:
+                    return self._err(400, "缺少会话 ID")
+                content = body.get("content")
+                if isinstance(content, list):
+                    content = [p for p in content if isinstance(p, dict)]
+                elif not isinstance(content, str):
+                    content = ""
+                accepted = _agent_steer(sid, content, body.get("ts") or "")
+                self._json({"ok": True, "accepted": accepted,
+                            "placement": "steering" if accepted else "queue"})
             elif path == "/api/agent/chat":
                 self._agent_chat(body)
             elif path == "/api/sign":
@@ -3978,6 +4393,7 @@ class Handler(BaseHTTPRequestHandler):
         tools = []
         allowed_tool_server = {}
         tool_errors = []
+        agent_runtime = None
         try:
             selected = body.get("tools")
             selected_names = None
@@ -4006,7 +4422,35 @@ class Handler(BaseHTTPRequestHandler):
             allowed_names = set(allowed_tool_server)
             server_label = _mcp_servers_label(server_entries)
             session_id = _session_id(body.get("session_id")) or _session_id(body.get("id"))
+            # 先等旧请求完成中断上下文落盘，再读取 model_history；否则同会话
+            # 停止后立刻发下一条会读到旧检查点，看起来像“中断段丢了”。
+            agent_runtime = _agent_runtime_register(session_id)
             session = load_session(session_id) if session_id else None
+            # 参考 DSH 的 checkpoint：进程被强杀时 session 里可能还是旧
+            # model_history，但步骤边界已经留下 sidecar；优先用它恢复运行中轮次。
+            runtime_checkpoint = load_agent_checkpoint(session_id)
+            checkpoint_recovered = False
+            if runtime_checkpoint and isinstance(session, dict):
+                cp_messages = runtime_checkpoint.get("messages")
+                stored_existing = session.get("model_history")
+                if isinstance(cp_messages, list) and cp_messages and not (
+                        isinstance(stored_existing, list) and stored_existing and
+                        _messages_are_prefix(cp_messages, stored_existing)):
+                    cp_updates = runtime_checkpoint.get("updates")
+                    if isinstance(cp_updates, dict):
+                        for key in ("last_time_context", "context_snapshot",
+                                    "instruction_snapshot", "instruction_paths",
+                                    "token_scale"):
+                            if key in cp_updates:
+                                session[key] = cp_updates[key]
+                    stored_history = _repair_interrupted_tool_results(
+                        cp_messages,
+                        runtime_checkpoint.get("started_tool_calls") or [])
+                    session["model_history"] = stored_history
+                    checkpoint_recovered = True
+            elif runtime_checkpoint and not session:
+                # 会话文件不可读时 checkpoint 也无从挂载，留给后续人工处理。
+                pass
             stored_history = (session.get("model_history")
                               if isinstance(session, dict) else None)
             if isinstance(stored_history, list) and stored_history:
@@ -4023,6 +4467,7 @@ class Handler(BaseHTTPRequestHandler):
                 wid = str(body.get("workspace_id") or "").strip()
             workspace = find_workspace(wid) or default_workspace(reg)
             if body.get("compact"):
+                _agent_runtime_deactivate(session_id, agent_runtime)
                 history = (session.get("model_history")
                            if isinstance(session, dict) else None)
                 if not isinstance(history, list) or not history:
@@ -4033,15 +4478,27 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 ctx = openai_model_context(api, upstream)
                 out_budget = openai_output_budget(api, upstream)
-                before = context_tokens(history, tools)
+                before = context_tokens(history, tools, token_scale)
+                compact_meta = {}
                 compacted = compact_for_context(
-                    api, upstream, history, ctx, out_budget, tools, force=True)
-                after = context_tokens(compacted, tools)
-                save_session_model_history(
+                    api, upstream, history, ctx, out_budget, tools, force=True,
+                    meta=compact_meta, scale=token_scale)
+                after = context_tokens(compacted, tools, token_scale)
+                saved = save_session_model_history(
                     session_id, compacted,
                     {"last_time_context": session.get("last_time_context"),
                      # 压缩可能带走运行时快照；下一轮重新注入。
-                     "context_snapshot": None, "instruction_snapshot": None})
+                     "context_snapshot": None, "instruction_snapshot": None,
+                     "token_scale": token_scale})
+                if saved:
+                    clear_agent_checkpoint(session_id)
+                summary = str(compact_meta.get("summary") or "")
+                if summary:
+                    self._sse("inject", {"items": [
+                        _compaction_injection_item(
+                            summary, auto=False,
+                            items=compact_meta.get("items"),
+                            tokens=compact_meta.get("tokens"))]})
                 self._sse("meta", {"model": model_label,
                                    "server": server_label,
                                    "servers": [s.get("name") or s.get("id")
@@ -4082,6 +4539,11 @@ class Handler(BaseHTTPRequestHandler):
             model_history = stored_history
             workspace_path = workspace.get("path") or _default_workspace_dir()
             first_request = not (isinstance(stored_history, list) and stored_history)
+            try:
+                token_scale = float((session or {}).get("token_scale") or 1.0)
+            except (TypeError, ValueError):
+                token_scale = 1.0
+            token_scale = max(0.5, min(3.0, token_scale))
             try:
                 last_tc = float(session.get("last_time_context") or 0) \
                     if isinstance(session, dict) else 0.0
@@ -4180,7 +4642,82 @@ class Handler(BaseHTTPRequestHandler):
             turn_usage_missing = False
             overflow_retries = 0
             context_compacted = False
+            model_history_saved = False
+            last_compaction_summary = ""
+            started_tool_calls = set()
+
+            def persist_agent_model_history(extra_text=""):
+                """把当前模型消息持久化；中断/报错/成功都走同一出口。
+
+                DSH 的会话日志按事件持久化，不能被中断的轮次整段丢失。这里在
+                done/error/overflow/BrokenPipe 各出口都保存已完成的 tool 轮次和
+                用户消息；缺失的 tool 结果由 _repair_interrupted_tool_results 补齐。
+                """
+                nonlocal model_history_saved
+                if model_history_saved or not session_id or not messages:
+                    return
+                if not _agent_runtime_current(session_id, agent_runtime):
+                    return
+                model_history_saved = True
+                history_messages = _repair_interrupted_tool_results(
+                    list(messages), started_tool_calls)
+                if extra_text:
+                    history_messages.append({"role": "assistant",
+                                             "content": extra_text})
+                try:
+                    saved = save_session_model_history(
+                        session_id, history_messages,
+                        {"last_time_context": time_context_at,
+                         "context_snapshot": (None if context_compacted
+                                              else runtime_sections),
+                         "instruction_snapshot": (None if context_compacted
+                                                  else instruction_digest),
+                         "instruction_paths": known_instruction_paths,
+                         "token_scale": token_scale})
+                    if saved:
+                        clear_agent_checkpoint(session_id)
+                except (OSError, TypeError, ValueError):
+                    pass
+
+            def checkpoint_agent_runtime():
+                """DSH 风格步骤边界 checkpoint；失败不阻断继续生成。"""
+                if not session_id or not messages:
+                    return
+                save_agent_checkpoint(
+                    session_id, messages,
+                    {"last_time_context": time_context_at,
+                     "context_snapshot": (None if context_compacted
+                                          else runtime_sections),
+                     "instruction_snapshot": (None if context_compacted
+                                              else instruction_digest),
+                     "instruction_paths": known_instruction_paths,
+                     "token_scale": token_scale},
+                    started_tool_calls)
+
+            def drain_agent_steering():
+                """在步骤边界领取插话；只有运行中的轮次能收到。"""
+                items = _agent_take_steering(session_id)
+                inserted = False
+                for item in items:
+                    content = item.get("content")
+                    if content in (None, "", []):
+                        continue
+                    messages.append({"role": "user", "content": content})
+                    inserted = True
+                    try:
+                        self._sse("steer", {"content": content,
+                                            "ts": item.get("ts") or ""})
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        raise
+                return inserted
+
+            # 初始 user/上下文在进入第一个 step 前也先落 checkpoint。
+            checkpoint_agent_runtime()
             while True:
+                # DSH 的 steering 在最近步骤边界注入，不会打断正在流式输出的 token。
+                drain_agent_steering()
+                # 仿 DSH checkpoint-policy：派生下一次模型请求前先落盘当前轮次。
+                checkpoint_agent_runtime()
                 # DSH 的 time-context 是 step 级：工具续跑很久时也能在后面的 step 追加。
                 if time.time() - last_tc >= 600:
                     snapshot = _agent_time_message(workspace_path)
@@ -4197,33 +4734,84 @@ class Handler(BaseHTTPRequestHandler):
                             self._sse("inject", {"items": late_items})
                     except (OSError, TypeError, ValueError):
                         pass
-                output_budget = (openai_output_budget(api, upstream)
-                                 if backend == "openai" else 256000)
+                base_output_budget = (openai_output_budget(api, upstream)
+                                      if backend == "openai" else 256000)
+                output_budget = base_output_budget
                 payload = {"model": tag, "messages": messages,
                            "stream": True, "max_tokens": output_budget}
                 if tools:
                     payload["tools"] = tools
-                if backend == "openai":
-                    compacted = compact_for_context(
-                        api, upstream, messages,
-                        openai_model_context(api, upstream),
-                        output_budget, payload.get("tools"))
-                    if compacted is not messages:
-                        context_compacted = True
-                    payload["messages"] = compacted
-                    messages = compacted
-                elif context_tokens(messages, payload.get("tools")) > max(
-                        1024, (ollama.model_context(tag) or 1000000) - output_budget):
-                    messages = _trim_for_context(
-                        messages, ollama.model_context(tag) or 1000000,
-                        output_budget)
-                    payload["messages"] = messages
                 context_total = (openai_model_context(api, upstream)
                                  if backend == "openai" else
                                  (ollama.model_context(tag) or 1000000))
+                if backend == "openai":
+                    compact_meta = {}
+                    compacted = compact_for_context(
+                        api, upstream, messages, context_total,
+                        base_output_budget, payload.get("tools"),
+                        meta=compact_meta, scale=token_scale)
+                    if compacted is not messages:
+                        context_compacted = True
+                        summary = str(compact_meta.get("summary") or "")
+                        if summary and summary != last_compaction_summary:
+                            last_compaction_summary = summary
+                            self._sse("inject", {"items": [
+                                _compaction_injection_item(
+                                    summary, auto=True,
+                                    items=compact_meta.get("items"),
+                                    tokens=compact_meta.get("tokens"))]})
+                    payload["messages"] = compacted
+                    messages = compacted
+                elif context_tokens(messages, payload.get("tools"),
+                                    token_scale) > max(
+                        1024, context_total - output_budget):
+                    messages = _trim_for_context(
+                        messages, context_total, output_budget,
+                        scale=token_scale)
+                    payload["messages"] = messages
+                # 即使压缩估算有偏差，也不能请求“输入 + 本次最大输出”超过上下文；
+                # 把 max_tokens 压到当前剩余空间，作为最后一道保险。
+                used_now = context_tokens(payload.get("messages"),
+                                          payload.get("tools"),
+                                          token_scale)
+                available = max(1024, context_total - used_now
+                                - _context_safety(context_total))
+                if output_budget > available:
+                    output_budget = available
+                    payload["max_tokens"] = output_budget
+                if used_now >= max(1024, context_total - 1024):
+                    if backend == "openai":
+                        compact_meta = {}
+                        compacted = compact_for_context(
+                            api, upstream, messages, context_total,
+                            output_budget, payload.get("tools"), force=True,
+                            meta=compact_meta, scale=token_scale)
+                        if compacted is not messages:
+                            context_compacted = True
+                            summary = str(compact_meta.get("summary") or "")
+                            if summary and summary != last_compaction_summary:
+                                last_compaction_summary = summary
+                                self._sse("inject", {"items": [
+                                    _compaction_injection_item(
+                                        summary, auto=True,
+                                        items=compact_meta.get("items"),
+                                        tokens=compact_meta.get("tokens"))]})
+                        payload["messages"] = compacted
+                        messages = compacted
+                    else:
+                        messages = _trim_for_context(
+                            messages, context_total, output_budget,
+                            scale=token_scale)
+                        payload["messages"] = messages
+                    used_now = context_tokens(payload.get("messages"),
+                                              payload.get("tools"),
+                                              token_scale)
+                    available = max(1024, context_total - used_now
+                                    - _context_safety(context_total))
+                    output_budget = min(output_budget, available)
+                    payload["max_tokens"] = output_budget
                 self._sse("context", {
-                    "used": context_tokens(payload.get("messages"),
-                                           payload.get("tools")),
+                    "used": used_now,
                     "total": context_total,
                     "output": output_budget,
                 })
@@ -4239,14 +4827,27 @@ class Handler(BaseHTTPRequestHandler):
                         if (overflow_retries < 1 and
                                 _is_context_overflow_text(e.body)):
                             overflow_retries += 1
-                            before = context_tokens(messages, tools)
-                            messages = compact_for_context(
+                            before = context_tokens(messages, tools, token_scale)
+                            compact_meta = {}
+                            compacted = compact_for_context(
                                 api, upstream, messages,
                                 openai_model_context(api, upstream),
-                                output_budget, tools, force=True)
-                            context_compacted = True
-                            if context_tokens(messages, tools) < before:
+                                output_budget, tools, force=True,
+                                meta=compact_meta, scale=token_scale)
+                            if compacted is not messages:
+                                context_compacted = True
+                                summary = str(compact_meta.get("summary") or "")
+                                if summary and summary != last_compaction_summary:
+                                    last_compaction_summary = summary
+                                    self._sse("inject", {"items": [
+                                        _compaction_injection_item(
+                                            summary, auto=True,
+                                            items=compact_meta.get("items"),
+                                            tokens=compact_meta.get("tokens"))]})
+                            messages = compacted
+                            if context_tokens(messages, tools, token_scale) < before:
                                 continue
+                        persist_agent_model_history()
                         self._sse("error", {"error": f"API 返回错误：{e.body[:500]}"})
                         return
                 else:
@@ -4261,26 +4862,50 @@ class Handler(BaseHTTPRequestHandler):
                     if (backend == "openai" and overflow_retries < 1 and
                             _is_context_overflow_text(raw)):
                         overflow_retries += 1
-                        before = context_tokens(messages, tools)
-                        messages = compact_for_context(
+                        before = context_tokens(messages, tools, token_scale)
+                        compact_meta = {}
+                        compacted = compact_for_context(
                             api, upstream, messages,
                             openai_model_context(api, upstream),
-                            output_budget, tools, force=True)
-                        context_compacted = True
-                        if context_tokens(messages, tools) < before:
+                            output_budget, tools, force=True,
+                            meta=compact_meta, scale=token_scale)
+                        if compacted is not messages:
+                            context_compacted = True
+                            summary = str(compact_meta.get("summary") or "")
+                            if summary and summary != last_compaction_summary:
+                                last_compaction_summary = summary
+                                self._sse("inject", {"items": [
+                                    _compaction_injection_item(
+                                        summary, auto=True,
+                                        items=compact_meta.get("items"),
+                                        tokens=compact_meta.get("tokens"))]})
+                        messages = compacted
+                        if context_tokens(messages, tools, token_scale) < before:
                             continue
+                    persist_agent_model_history()
                     self._sse("error", {"error": f"{backend} {resp.status}：{raw[:500]}"})
                     return
                 parts = []
                 calls = {}
                 finish_reason = ""
                 call_usage = None
+                stream_error = ""
                 try:
                     for obj in ollama.iter_sse(resp):
                         if backend == "openai":
                             part = _usage_from_obj(obj)
                             if part:
                                 call_usage = part
+                        error_obj = obj.get("error") if isinstance(obj, dict) else None
+                        if error_obj:
+                            if isinstance(error_obj, dict):
+                                stream_error = str(error_obj.get("message")
+                                                   or json.dumps(
+                                                       error_obj,
+                                                       ensure_ascii=False))
+                            else:
+                                stream_error = str(error_obj)
+                            break
                         choices = obj.get("choices") or []
                         if not choices:
                             continue
@@ -4313,8 +4938,43 @@ class Handler(BaseHTTPRequestHandler):
                                 slot["function"]["arguments"] += fn["arguments"]
                 finally:
                     conn.close()
+                if stream_error:
+                    if (backend == "openai" and overflow_retries < 1 and
+                            _is_context_overflow_text(stream_error)):
+                        overflow_retries += 1
+                        before = context_tokens(messages, tools, token_scale)
+                        compact_meta = {}
+                        compacted = compact_for_context(
+                            api, upstream, messages,
+                            openai_model_context(api, upstream),
+                            output_budget, tools, force=True,
+                            meta=compact_meta, scale=token_scale)
+                        if compacted is not messages:
+                            context_compacted = True
+                            summary = str(compact_meta.get("summary") or "")
+                            if summary and summary != last_compaction_summary:
+                                last_compaction_summary = summary
+                                self._sse("inject", {"items": [
+                                    _compaction_injection_item(
+                                        summary, auto=True,
+                                        items=compact_meta.get("items"),
+                                        tokens=compact_meta.get("tokens"))]})
+                        messages = compacted
+                        if context_tokens(messages, tools, token_scale) < before:
+                            continue
+                    persist_agent_model_history()
+                    self._sse("error", {"error": f"API 返回错误：{stream_error[:500]}"})
+                    return
                 if backend == "openai":
                     if call_usage:
+                        # 仿 DSH tokenMeter：provider 上报的 prompt_tokens 是比字符
+                        # 启发式更可靠的基线；用它与本地估算的比值校准下一轮压力。
+                        actual_prompt = _usage_int(call_usage.get("prompt_tokens"))
+                        estimated = context_tokens(messages, tools, 1.0)
+                        if actual_prompt and estimated > 0:
+                            ratio = actual_prompt / float(estimated)
+                            token_scale = max(
+                                0.5, min(3.0, token_scale * 0.5 + ratio * 0.5))
                         turn_usage = _merge_usage(turn_usage, call_usage)
                     else:
                         turn_usage_missing = True
@@ -4326,6 +4986,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not call.get("id"):
                         call["id"] = f"call_{i}"
                 if finish_reason == "length":
+                    persist_agent_model_history()
                     self._sse("error", {"error":
                         f"模型输出达到单轮 max_tokens={output_budget} 的上限（不是上下文上限）；"
                         "回答或工具参数可能被截断。请减少工具数量，或让模型把内容拆成多次创建/追加。"})
@@ -4334,6 +4995,8 @@ class Handler(BaseHTTPRequestHandler):
                     messages.append({"role": "assistant",
                                      "content": "".join(parts),
                                      "tool_calls": call_list})
+                    # 工具副作用前先持久化调用 intent；崩溃后由 repair 补 unknown。
+                    checkpoint_agent_runtime()
                     round_results = []
                     touched_paths = []
                     for i, call in enumerate(call_list):
@@ -4365,6 +5028,8 @@ class Handler(BaseHTTPRequestHandler):
                                          ("reconnecting", "failed"))):
                                     tool_client = ensure_mcp_client(tool_server)
                                     server_clients[tool_server_id] = tool_client
+                                started_tool_calls.add(str(call.get("id") or ""))
+                                checkpoint_agent_runtime()
                                 result = tool_client.call_tool(name, args, meta=agent_meta)
                                 text = mcp_client.tool_result_text(result)
                                 is_error = bool(result.get("isError")) if isinstance(result, dict) else False
@@ -4383,6 +5048,8 @@ class Handler(BaseHTTPRequestHandler):
                                          "tool_call_id": call.get("id") or f"call_{i}",
                                          "content": text})
                         round_results.append((name, text))
+                        # DSH pre-step checkpoint：工具结果也尽快持久化。
+                        checkpoint_agent_runtime()
                     # Ollama/Qwen 在“纯 tool 结果”轮次里会丢失最新 user；
                     # 把原始请求和工具结果再次放进最新的 user，避免上下文截断后
                     # 模型只看到一句“请继续”而看不到工具结果。
@@ -4422,6 +5089,14 @@ class Handler(BaseHTTPRequestHandler):
                                     pass
                     continue
                 text = "".join(parts)
+                # 轮次即将结束：先关闭插话接收，再领取最后一次到达的插话，
+                # 避免“已接受但轮次立刻结束”导致消息丢失。
+                if session_id:
+                    _agent_runtime_deactivate(session_id, agent_runtime)
+                if drain_agent_steering():
+                    if text:
+                        messages.append({"role": "assistant", "content": text})
+                    continue
                 done = {"text": text}
                 usage = _usage_event(turn_usage) if backend == "openai" else None
                 if usage:
@@ -4432,27 +5107,32 @@ class Handler(BaseHTTPRequestHandler):
                     if totals:
                         done["session_usage"] = totals
                 if session_id:
-                    history_messages = list(messages)
-                    if text:
-                        history_messages.append({"role": "assistant",
-                                                 "content": text})
-                    save_session_model_history(
-                        session_id, history_messages,
-                        {"last_time_context": time_context_at,
-                         "context_snapshot": (None if context_compacted
-                                              else runtime_sections),
-                         "instruction_snapshot": (None if context_compacted
-                                                  else instruction_digest),
-                         "instruction_paths": known_instruction_paths})
+                    persist_agent_model_history(text)
                 self._sse("done", done)
                 return
         except (BrokenPipeError, ConnectionResetError, OSError):
+            # 用户停止/关闭页面时客户端先断开，必须把已经完成的 tool 轮次和
+            # 用户消息写回 model_history；否则下一轮会从旧检查点继续，丢掉中断段。
+            if "persist_agent_model_history" in locals():
+                try:
+                    persist_agent_model_history()
+                except (OSError, TypeError, ValueError):
+                    pass
             pass
         except Exception as e:
+            if "persist_agent_model_history" in locals():
+                try:
+                    persist_agent_model_history()
+                except (OSError, TypeError, ValueError):
+                    pass
             try:
                 self._sse("error", {"error": f"{type(e).__name__}: {e}"})
             except OSError:
                 pass
+        finally:
+            if agent_runtime is not None:
+                _agent_runtime_unregister(
+                    locals().get("session_id") or "", agent_runtime)
 
     def _sign(self, body):
         mode = "verify" if (body.get("mode") == "verify") else "compute"

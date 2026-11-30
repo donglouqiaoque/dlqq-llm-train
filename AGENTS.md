@@ -120,7 +120,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
 properties/             四个训练配置（要开源，注释写给外人看）
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
-.cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体（内容忽略；Windows 下自动隐藏）
+.cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（内容忽略；Windows 下自动隐藏）
 THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
 ```
 
@@ -188,7 +188,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/openai/test` | 只检测当前选中的 API（草稿也可）；已保存配置同时更新状态并返回模型/思考能力 |
 | POST | `/api/openai/model` | 保存单个模型的手工能力覆盖（上下文、输出、工具、输入类型、思考档位） |
 | GET | `/api/sessions` | 会话列表；`?id=` 返回单个会话；`?id=&history_page=1&history_turns=5&history_before=<n>` 只返回最近 5 个用户轮次及 `history_total` / `history_start` / `history_has_more` / 用户轮次 `history_outline`（也兼容旧的 `history_limit=<消息条数>`）；`?kind=chat\|agent&workspace=` 过滤 |
-| POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
+| POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区、排队消息 `queue`）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
 | POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/dsh_imports/<会话>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
 | POST | `/api/sessions/delete` | 删除会话（同时清理该会话的附件缓存目录） |
 | POST | `/api/sessions/rename` | 会话改名 |
@@ -201,7 +201,8 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选） |
-| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照时发送，描述新增的上下文内容和“首次注入/已更新/新快照”标签 |
+| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照时发送，描述新增的上下文内容和“首次注入/已更新/新快照”标签；压缩摘要也通过 `inject.items`（`kind=compaction`）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
+| POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts`；当前轮次仍接受插话时返回 `accepted=true, placement=steering`，否则 `accepted=false, placement=queue`，由前端转为排队 |
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
 | GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
@@ -291,9 +292,15 @@ API 页点击模型行可手工覆盖上述字段，保存在 `.cache/openai_mod
 自动检测不会覆盖手工值。上下文上限从 `/models` 的 `context_length` / `context_window` /
 `max_model_len` 等字段读取。API 请求会按上下文预留输出空间后压缩历史：使用 DSH 风格
 80% 阈值和 16% 近期保留预算，把旧历史替换为检查点摘要；摘要请求复用原 system prompt、
-tools 和旧消息前缀，压缩指令追加在末尾，尽量复用 provider 热前缀。压缩前会修剪超大工具
-结果；摘要失败时退回按工具调用组裁剪，`tool_calls` / `tool_result` 必须成对保留。上下文
-溢出错误会强制压缩并重试一次。Agent 输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
+tools 和旧消息前缀，压缩指令追加在末尾，尽量复用 provider 热前缀。压力超过阈值时先按
+DSH 工具结果 pruner 的 8192 字符阈值、head 4096 + tail 1024 策略裁剪，再决定是否摘要；
+摘要失败时退回按工具调用组裁剪，`tool_calls` / `tool_result` 必须成对保留。上下文
+溢出错误会强制压缩并重试一次。中文/非 ASCII 先按约 1 字符/token 保守估算；provider 返回
+`prompt_tokens` 后用实际值平滑校准 `token_scale`（仿 DSH tokenMeter 的 usage 基线），
+并给 `max_tokens` 加上“上下文 − 当前输入 − 安全余量”的上限。压缩/溢出重试生成的摘要通过
+`inject.items`（`kind=compaction`）显示为 DSH 风格 marker：折叠显示压缩项数和估算 token，
+展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。
+Agent 输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
 执行同样的手动压缩。
 Agent 的 `max_tokens` 默认 256K（有模型输出字段时用模型值，并受上下文限制），它不是上下文上限；
 单轮输出上限和上下文窗口分开计算。Chat / Agent 输入框下方的状态栏显示按字符数估算的上下文
@@ -334,6 +341,19 @@ surface 的 append/replace 折叠生成，保留有效上下文；图片在请�
 转 DataURL，不写回会话。`GET /api/sessions?id=` 不回传 `model_history`。目标工作区由
 `workspace_id` 指定；未指定时按 header.cwd 匹配已有工作区，再回退默认工作区。导入元数据
 `dsh_import` 在普通保存/移动/删除时必须保留或清理对应媒体目录。
+运行中的 Agent 支持 Enter 排队、Ctrl+Enter 插话：排队消息由前端会话状态管理并随会话
+保存，当前轮次结束后自动发送；队列项支持编辑、删除、转为插话。插话通过
+`POST /api/agent/inbox` 进入内存收件箱，后端在最近的步骤边界把
+user 消息追加到 `messages` 并发送 SSE `steer`，前端显示为时间线里的用户插话卡片。
+轮次即将结束前先停止接收插话并领取最后一次；仍被拒绝的插话由前端转为排队。
+停止、页面关闭、流错误和上下文溢出等中断出口统一调用持久化辅助函数：把已完成的用户消息、
+tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 补
+`TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` 结果，避免下一轮丢掉中断段；UI 侧没有
+最终回答但已有步骤的轮次也写入 `history` 的 `steps`。
+每个模型/工具步骤边界把 `messages` 原子写入 `.cache/agent_runtime/<会话>.json`（仿 DSH
+checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下一次请求先与 session 旧
+`model_history` 比对，再决定是否用 checkpoint 恢复。`model_history` 保存后，下一轮不会
+自动重放未完成的模型/工具轮次，但会保留其上下文。
 带工具时按
 `tool_calls → tools/call → tool result` 循环，直到模型不再返回工具调用；
 不再使用固定 8 轮上限，用户可随时停止；

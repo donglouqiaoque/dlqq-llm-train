@@ -55,7 +55,7 @@ new port, and an empty Enter exits. Ten tabs:
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
-| Credits | list frontend third-party components, versions, licenses and local license files |
+| Credits | list frontend third-party components, versions, licenses and local license files; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
 
 > **Closing the cmd window of `start.bat` means exit**: training, the bridge and any signature job
 > stop with it. Closing the browser tab is not an exit — training keeps running; reopen the URL.
@@ -737,7 +737,7 @@ properties\             four training configs
 res\                    corpora (not in git)
 model\                  training output (model\<name>\ standard HF directory + checkpoint-<step>\ + .sha256)
                         config.json / model.safetensors / chars.json / meta.json
-.cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media (directory tracked, contents ignored)
+.cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media/Agent runtime checkpoints (directory tracked, contents ignored)
 .ai_res\                AI scratch area (not in git, never used for training)
 THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
 ```
@@ -1102,8 +1102,29 @@ compacted against the context after reserving output space using the DSH-style 8
 16% recent-retention budget: old history is replaced by a checkpoint summary, the summary request
 reuses the original system prompt, tools, and old-message prefix and appends the compaction
 instruction at the end so the provider's prompt cache can still help. Oversized tool results are
-pruned first; if summarization fails the code falls back to deterministic trimming while keeping
+pruned first with the DSH 8192-character threshold and head/middle/tail policy (4096 head + 1024
+tail); if summarization fails the code falls back to deterministic trimming while keeping
 `tool_calls` / `tool_result` paired. A context-overflow error forces one compact-and-retry.
+Chinese/non-ASCII text is estimated conservatively at about one token per character; after a
+provider response, the reported `prompt_tokens` value smoothly calibrates a `token_scale` used by
+the next pressure estimate (modeled on DSH's token-meter usage baseline). Each request also caps
+`max_tokens` to `context window − current input − safety margin` as a final guard. A generated
+compaction summary is shown as a DSH-style **Context compaction** marker: collapsed it shows the
+compacted item count and estimated tokens, and expanding it renders the summary as Markdown; manual
+`/compact` shows the same marker.
+While Agent is running, Enter queues a message and Ctrl+Enter steers it into the current turn at
+the nearest step boundary; once the composer has content, **Queue** and **Steer** buttons appear
+next to the stop button (the primary button still stops generation). Queued messages are sent
+automatically after the turn completes and are listed above the composer with edit/remove/steer
+actions.
+Turns interrupted by Stop, a closed page, or an error persist completed user messages and
+tool calls/results into `model_history`; missing tool results receive DSH-style
+`TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results, so the next turn keeps the interrupted
+segment. UI turns with tool/thinking steps but no final answer are also saved and reappear after
+reopening the session.
+At every model/tool step boundary the current `messages` are atomically written to
+`.cache/agent_runtime/<session>.json`; normal completion removes the checkpoint, while a hard crash
+lets the next request recover from it (modeled on DSH's durable checkpoint policy).
 Agent's composer accepts `/compact`, and the same manual compaction is available from
 **＋ → Compact context**. Note that Agent's "max_tokens output limit" error is the per-response
 output cap, not the context window. There is no “New chat” button in the composer anymore; sessions

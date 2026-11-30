@@ -216,6 +216,8 @@
   .composer textarea { width:100%; border:0; background:transparent; color:var(--fg); resize:none;
                        outline:none; font:inherit; line-height:1.65; max-height:150px; overflow:auto; }
   .composerbar { display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:nowrap; min-width:0; }
+  .composerbar .btn-busy-action { font-size:11px; padding:3px 7px; color:#9fb8d8; }
+  .composerbar .btn-busy-action[hidden] { display:none; }
   .composerbar select { max-width:200px; }
   .composerbar button { padding:5px 12px; }
   /* 输入区图标按钮：＋、模型/思考、MCP、发送/停止 */
@@ -375,6 +377,24 @@
     animation:blink 1s steps(1) infinite;
   }
   .agent-turn.collapsed .agent-step:not(.agent-answer) { display:none; }
+  /* 压缩摘要属于模型实际上下文，不能像普通注入步骤一样完全藏起来。 */
+  .agent-turn.collapsed .agent-step.agent-compaction-step { display:block; }
+  .agent-turn.collapsed .agent-step.agent-steer-step { display:block; }
+  .agent-steer-step { margin:8px 0 4px; padding:7px 10px; border-left:2px solid #5b8def;
+                      background:#0e1724; border-radius:6px; color:#cfe1ff; font-size:12px;
+                      line-height:1.55; white-space:pre-wrap; word-break:break-word; }
+  .agent-steer-label { color:#7ea6f0; font-size:11px; margin-bottom:3px; }
+  .agent-steer-body img { display:block; max-width:min(100%, 520px); max-height:360px;
+                          object-fit:contain; margin-top:5px; border-radius:6px; }
+  .agent-queue-bar { display:flex; flex-direction:column; gap:4px; margin:0 0 6px; }
+  .agent-queue-bar[hidden] { display:none; }
+  .agent-queue-head { color:#7d92ad; font-size:10px; padding:0 2px; }
+  .agent-queue-item { display:flex; align-items:center; gap:6px; padding:4px 8px;
+                      border:1px solid #2b3b52; border-radius:6px; background:#0c131e;
+                      color:#a9bdd8; font-size:11px; }
+  .agent-queue-item .agent-queue-text { flex:1 1 auto; min-width:0; overflow:hidden;
+                                        text-overflow:ellipsis; white-space:nowrap; }
+  .agent-queue-item button { padding:0 5px; font-size:11px; line-height:1.5; }
   .agent-flow { display:flex; flex-direction:column; }
   .agent-step { border-top:1px solid #1d2532; padding:7px 0; }
   .agent-step:first-child { border-top:0; }
@@ -487,6 +507,7 @@
                        font:12px/1.55 Consolas, "Courier New", monospace; color:#aab4c4;
                        background:#0b1017; border:1px solid #202a38; border-radius:7px;
                        padding:7px 9px; }
+  .agent-compaction-body { white-space:normal; }
   .agent-tool-step.err > summary { color:#e38b93; }
   .agent-answer { padding:8px 0 2px; }
   .agent-answer:first-child { padding-top:2px; }
@@ -1019,8 +1040,9 @@
           <div class="empty">选择支持工具调用的 Ollama 模型或 API 服务，以及 MCP 服务器</div>
         </div>
         <div class="composer">
+          <div class="agent-queue-bar" id="agentQueueBar" hidden></div>
           <textarea id="agentInput" rows="1"
-                    placeholder="输入任务，Enter 发送，Shift+Enter 换行"></textarea>
+                    placeholder="输入任务，Enter 发送，Shift+Enter 换行；运行中 Enter 排队，Ctrl+Enter 插话"></textarea>
           <div class="imagepreviews" id="agentImages"></div>
           <div class="filechips" id="agentFiles"></div>
           <div class="composerbar agent-bar">
@@ -1035,6 +1057,10 @@
                     title="模型与思考等级">选择模型 ▾</button>
             <button id="btnAgentMcp" class="btn-mcp" type="button" title="MCP 服务器与工具">MCP 开 · 0</button>
             <div class="spacer"></div>
+            <button id="btnAgentQueue" class="btn-busy-action" type="button"
+                    title="排队发送（Enter）" hidden>排队</button>
+            <button id="btnAgentSteer" class="btn-busy-action" type="button"
+                    title="插话发送（Ctrl+Enter）" hidden>插话</button>
             <button id="btnAgentSend" class="primary sendbtn" type="button"
                     title="发送" disabled>↑</button>
           </div>
@@ -1098,12 +1124,47 @@
     <div class="row"><h2 style="margin:0;font-size:18px">版权鸣谢</h2></div>
     <div class="muted" style="margin-bottom:8px">
       本项目代码采用 MIT 许可证。下列第三方组件仅用于本地 WebUI，
-      均随工程放在 <code>web/vendor/</code>，不从 CDN 加载。
+      均随工程放在 <code>web/vendor/</code>，不从 CDN 加载；
+      另列设计参考项目 DeepSeek Harness（DSH），它不随本项目分发。
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <strong>本项目：dlqq-llm-train</strong><br>
       <span class="muted">MIT License · Copyright (c) 2026 鸫楼桥鹊</span><br>
       <span class="muted">本项目代码 MIT；第三方组件按各自许可证分发。</span>
+    </div>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
+      <strong>设计参考与鸣谢：DeepSeek Harness（DSH）</strong><br>
+      <span class="muted">DSH 0.2.2-rc.5 · MIT License · Copyright (c) 2026 DeepSeek</span><br>
+      <span class="muted">
+        本项目在 Agent 轮次/事件生命周期、上下文注入、上下文压缩检查点、
+        steering（插话发送）/排队发送、工具调用与结果持久化等设计中参考了 DSH 的实现思想；
+        未复制或分发 DSH 源码或二进制，DSH 按其 MIT 许可证发布。
+      </span>
+      <details style="margin-top:8px">
+        <summary style="cursor:pointer;color:#9fb8d8">DSH MIT 许可证全文</summary>
+        <pre style="margin:8px 0 0;max-height:300px;overflow:auto;white-space:pre-wrap;
+                    color:#aab4c4;font:12px/1.55 Consolas,'Courier New',monospace">MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+      </details>
     </div>
     <table class="licenses">
       <thead><tr><th>组件</th><th>版本</th><th>许可证</th><th>本地许可证</th></tr></thead>
@@ -1915,6 +1976,7 @@ async function openSession(kind, id) {
       state.thinking = data.thinking || 'default';
       state.tools = Array.isArray(data.tools) ? data.tools.slice() : [];
       state.history = data.history || [];
+      state.queue = Array.isArray(data.queue) ? data.queue.slice() : [];
       state.historyStart = r.history_start ?? 0;
       state.historyTotal = r.history_total ?? state.history.length;
       state.historyHasMore = !!r.history_has_more;
@@ -1928,6 +1990,7 @@ async function openSession(kind, id) {
       agentAttachState(state);
       agentSyncState(state);
       renderAgentHistory(state);
+      setTimeout(() => agentKickQueue(state), 0);
       renderImagePreviews('agent');
       renderFileChips('agent');
       fillSessionSelect('agent', data.id);
@@ -2661,6 +2724,20 @@ function renderComposerPrimary(kind) {
   const btn = $(kind === 'chat' ? '#btnSend' : '#btnAgentSend');
   if (!btn) return;
   const state = composerState(kind);
+  if (kind === 'agent') {
+    const busy = composerRunning('agent');
+    const has = composerHasContent('agent');
+    const pending = composerPendingTotal('agent') > 0;
+    const ready = composerModelReady('agent') && composerEnvReady('agent');
+    [$('#btnAgentQueue'), $('#btnAgentSteer')].forEach((action, index) => {
+      if (!action) return;
+      action.hidden = !busy;
+      action.disabled = !busy || !has || pending || !ready;
+      action.title = index === 0
+        ? '排队发送（Enter；当前轮次结束后自动发送）'
+        : '插话发送（Ctrl+Enter；在当前步骤边界注入）';
+    });
+  }
   // 提交前的准备阶段（例如本地模型检测环境）还没有 AbortController，显示加载而不是停止。
   if (state && state.starting && !state.running && !state.abort) {
     btn.classList.remove('stop');
@@ -2673,7 +2750,8 @@ function renderComposerPrimary(kind) {
   btn.classList.remove('stop');
   if (composerRunning(kind)) {
     btn.textContent = '■';
-    btn.title = '停止生成';
+    btn.title = kind === 'agent'
+      ? '停止生成（输入框 Enter 排队，Ctrl+Enter 插话）' : '停止生成';
     btn.disabled = false;
     btn.classList.remove('primary');
     btn.classList.add('stop');
@@ -4100,25 +4178,52 @@ function agentToolStatus(card, status) {
 
 // 上下文注入行：顶部显示本轮 Agent 请求注入的系统提示词、工具、AGENTS.md、工作区、时间等。
 function agentInjectCard(item) {
-  const details = el('details', 'agent-step agent-inject-step');
+  const compaction = item.kind === 'compaction';
+  const details = el('details', 'agent-step agent-inject-step' +
+    (compaction ? ' agent-compaction-step' : ''));
+  // DSH 的 compaction marker 默认折叠；摘要正文展开后按 Markdown 显示。
   details.open = false;
   const ts = item.ts || nowStamp();
   item.ts = ts;
   details.dataset.ts = ts;
   details._injectItem = item;
-  const summary = el('summary', 'agent-step-head');
-  summary.appendChild(el('span', 'agent-step-icon', '📥'));
-  summary.appendChild(el('span', 'agent-step-label',
-    '上下文注入 · ' + (item.label || item.kind || '上下文')));
-  summary.appendChild(el('span', 'agent-inject-tag',
-    item.tag || (item.added === false ? '历史前缀' : '本次注入')));
+  const filter = el('summary', 'agent-step-head');
+  let mark = '📥';
+  let label = '上下文注入 · ' + (item.label || item.kind || '上下文');
+  if (compaction) {
+    mark = '🗜️';
+    label = '上下文压缩';
+  }
+  filter.appendChild(el('span', 'agent-step-icon', mark));
+  filter.appendChild(el('span', 'agent-step-label', label));
+  if (compaction) {
+    const counts = item.items
+      ? `已压缩 ${item.items} 项` + (item.tokens ? ` · 约 ${usageTokenLabel(item.tokens)}` : '')
+      : '模型上下文 checkpoint';
+    filter.appendChild(el('span', 'agent-inject-tag', counts));
+  } else {
+    filter.appendChild(el('span', 'agent-inject-tag',
+      item.tag || (item.added === false ? '历史前缀' : '本次注入')));
+  }
   const content = String(item.content || '');
-  summary.appendChild(el('span', 'agent-inject-size',
-    content ? `${content.length} 字符` : '无内容'));
-  summary.appendChild(el('span', 'agent-step-time', ts));
-  details.appendChild(summary);
+  if (!compaction) {
+    filter.appendChild(el('span', 'agent-inject-size',
+      content ? `${content.length} 字符` : '无内容'));
+  }
+  filter.appendChild(el('span', 'agent-step-time', ts));
+  details.appendChild(filter);
   if (item.note) details.appendChild(el('div', 'agent-inject-note', item.note));
-  details.appendChild(el('pre', 'agent-inject-body', content || '（无内容）'));
+  if (compaction) {
+    const body = el('div', 'agent-inject-body agent-compaction-body body');
+    if (content && typeof renderMarkdown === 'function') {
+      renderMarkdown(body, content);
+    } else {
+      body.textContent = content || '（无内容）';
+    }
+    details.appendChild(body);
+  } else {
+    details.appendChild(el('pre', 'agent-inject-body', content || '（无内容）'));
+  }
   return details;
 }
 
@@ -4128,6 +4233,22 @@ function agentRenderInjections(out, items) {
   items.forEach(item => {
     if (item && typeof item === 'object') out.flow.appendChild(agentInjectCard(item));
   });
+}
+
+function agentSteerStep(out, content, ts) {
+  if (!out || !out.flow) return null;
+  const wrap = el('div', 'agent-step agent-steer-step');
+  wrap.dataset.ts = ts || nowStamp();
+  wrap._content = content;
+  const label = el('div', 'agent-steer-label', '用户插话');
+  const body = el('div', 'agent-steer-body');
+  const parts = contentParts(content);
+  if (parts.text) body.appendChild(el('span', '', parts.text));
+  appendMessageImages(body, parts.images);
+  wrap.appendChild(label);
+  wrap.appendChild(body);
+  out.flow.appendChild(wrap);
+  return wrap;
 }
 
 // 把实时时间线序列化到 assistant 历史项里，只供 UI 重开时重建，不参与模型上下文。
@@ -4159,6 +4280,8 @@ function agentCollectSteps(out) {
     } else if (node.classList.contains('agent-answer')) {
       const raw = node.dataset.raw || '';
       if (raw) steps.push({ type: 'answer', raw, ts: node.dataset.time || '' });
+    } else if (node.classList.contains('agent-steer-step')) {
+      steps.push({ type: 'user', content: node._content || '', ts: node.dataset.ts || '' });
     }
   });
   return steps;
@@ -4232,6 +4355,8 @@ function agentRenderSavedTurn(m, index) {
       image.loading = 'lazy';
       wrap.appendChild(image);
       out.flow.appendChild(wrap);
+    } else if (step.type === 'user') {
+      agentSteerStep(out, step.content || '', step.ts || '');
     } else if (step.type === 'answer') {
       if (!step.raw) return;
       agentAppendSavedAnswer(out, step.raw, step.ts, true);
@@ -4242,7 +4367,8 @@ function agentRenderSavedTurn(m, index) {
     agentAppendSavedAnswer(out, m.content, m.ts);
   }
   const duration = m.duration ? ` · 用时 ${m.duration}` : '';
-  if (m.failed === 'stopped') out.title.textContent = `已停止${duration}`;
+  if (m.label) out.title.textContent = m.label;
+  else if (m.failed === 'stopped') out.title.textContent = `已停止${duration}`;
   else if (m.failed) out.title.textContent = `失败${duration}`;
   else out.title.textContent = `已完成${duration}`;
 }
@@ -4336,6 +4462,7 @@ function agentEnsureState(id) {
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
+      queue: [],
       lazyArmed: false, lastScrollTop: 0, programmaticScroll: false,
     };
     AGENT_STATES.set(id, state);
@@ -4355,6 +4482,7 @@ function agentSyncState(state) {
   AGENT_USAGE = state.usage;
   AGENT_SESSION_USAGE = state.sessionUsage;
   AGENT_ABORT = state.abort;
+  renderAgentQueue(state);
 }
 
 function agentAttachState(state) {
@@ -4382,6 +4510,126 @@ function agentRefreshControls(state) {
   }
   renderComposerPrimary('agent');
   updateModelButton('agent');
+}
+
+function agentQueued(state) {
+  if (!state) return [];
+  if (!Array.isArray(state.queue)) state.queue = [];
+  return state.queue;
+}
+
+function renderAgentQueue(state) {
+  const bar = $('#agentQueueBar');
+  if (!bar) return;
+  if (!state || CURRENT_AGENT_SESSION !== state.id) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const items = agentQueued(state);
+  bar.replaceChildren();
+  bar.hidden = !items.length;
+  if (!items.length) return;
+  bar.appendChild(el('div', 'agent-queue-head', `排队消息 · ${items.length} 条`));
+  items.forEach((item, index) => {
+    const row = el('div', 'agent-queue-item');
+    const label = el('span', 'agent-queue-text',
+      `排队 ${index + 1}：${(item.text || '').replace(/\s+/g, ' ').slice(0, 100)}` +
+      (item.images && item.images.length ? ` · ${item.images.length} 张图片` : ''));
+    row.appendChild(label);
+    const textOnly = !item.images?.length && !(typeof item.content === 'string' &&
+      item.content.includes('[附件]')) &&
+      (typeof item.content === 'string' ||
+       (Array.isArray(item.content) &&
+        item.content.every(part => part && part.type === 'text')));
+    const edit = el('button', '', '改');
+    edit.type = 'button';
+    edit.title = textOnly ? '编辑排队消息' : '包含非文本内容，暂不支持编辑';
+    edit.disabled = !textOnly;
+    edit.onclick = async () => {
+      if (!textOnly) return;
+      const value = await askText({
+        title: '编辑排队消息', desc: '', value: item.text || '',
+        placeholder: '输入排队消息', confirmText: '保存',
+      });
+      if (value === null) return;
+      const clean = String(value || '').trim();
+      if (!clean) return;
+      item.text = clean;
+      item.content = clean;
+      renderAgentQueue(state);
+    };
+    row.appendChild(edit);
+    const remove = el('button', '', '×');
+    remove.type = 'button';
+    remove.title = '删除排队消息';
+    remove.onclick = () => {
+      items.splice(index, 1);
+      renderAgentQueue(state);
+    };
+    row.appendChild(remove);
+    if (state.running && state.id === CURRENT_AGENT_SESSION) {
+      const steer = el('button', '', '插话');
+      steer.type = 'button';
+      steer.title = '把这条排队消息插话到当前运行轮次';
+      steer.onclick = async () => {
+        const ok = await agentPostSteer(state, item.content, item.ts);
+        if (!ok) return toast('当前轮次已结束，稍后作为普通消息发送');
+        items.splice(index, 1);
+        renderAgentQueue(state);
+        toast('已插话，将在当前步骤结束后注入');
+      };
+      row.appendChild(steer);
+    }
+    bar.appendChild(row);
+  });
+}
+
+async function agentPostSteer(state, content, ts) {
+  if (!state || !state.id) return false;
+  try {
+    const resp = await fetch(`/api/agent/inbox?t=${TOKEN}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: state.id, content, ts: ts || nowStamp() }),
+    });
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    return !!data.accepted;
+  } catch (e) {
+    return false;
+  }
+}
+
+function enqueueAgentMessage(state, text) {
+  const content = userMessageContent(text, 'agent');
+  const item = {
+    text,
+    content,
+    ts: nowStamp(),
+    images: imageDraft('agent').slice(),
+  };
+  agentQueued(state).push(item);
+  clearImages('agent');
+  clearFiles('agent');
+  renderAgentQueue(state);
+  return item;
+}
+
+function agentKickQueue(state) {
+  if (!state || CURRENT_AGENT_SESSION !== state.id ||
+      state.running || state.starting) return;
+  if (!$('#agentModel') || !$('#agentModel').value) return;
+  const first = agentQueued(state)[0];
+  if (!first) return;
+  if (contentParts(first.content).images.length && !modelHasImages('agent')) return;
+  const next = agentQueued(state).shift();
+  renderAgentQueue(state);
+  setTimeout(() => {
+    if (CURRENT_AGENT_SESSION === state.id &&
+        !state.running && !state.starting) {
+      agentSend({ queued: next });
+    }
+  }, 0);
 }
 
 function agentApplyStateOptions(state) {
@@ -4448,6 +4696,7 @@ async function saveAgentState(state) {
         workspace_id: state.workspaceId || CURRENT_AGENT_WORKSPACE,
         history: state.history,
         history_start: state.historyStart,
+        queue: agentQueued(state),
         model: state.model || '',
         server: state.server,
         servers: enabledServers,
@@ -4765,12 +5014,15 @@ async function agentCompact() {
     if (!resp.ok) return toast('压缩失败：' + (await resp.text()));
     const raw = await resp.text();
     let compacted = null;
+    const injectItems = [];
     raw.split('\n\n').forEach(chunk => {
       const m = /event: (\w+)\ndata: ([\s\S]*)/.exec(chunk);
       if (!m) return;
       try {
         const data = JSON.parse(m[2]);
-        if (m[1] === 'context') {
+        if (m[1] === 'inject') {
+          (data.items || []).forEach(item => injectItems.push(item));
+        } else if (m[1] === 'context') {
           AGENT_CONTEXT_DATA = data;
           if (state) state.contextData = data;
           updateAgentContextMeter();
@@ -4781,6 +5033,29 @@ async function agentCompact() {
         }
       } catch (e) {}
     });
+    if (injectItems.length && state && CURRENT_AGENT_SESSION === state.id) {
+      // 手动压缩没有正在运行的轮次：单独留一个可展开的压缩摘要轮次，
+      // 这样刷新后也能看到实际注入模型上下文的 checkpoint 文本。
+      const index = state.historyStart + state.history.length;
+      const out = agentMsg('assistant', '', nowStamp(), index);
+      out.turn.classList.remove('running');
+      out.title.textContent = '上下文压缩';
+      agentRenderInjections(out, injectItems);
+      const steps = (() => {
+        try { return agentCollectSteps(out); } catch (e) { return []; }
+      })();
+      if (steps.length) {
+        const ts = nowStamp();
+        state.history.push({
+          role: 'assistant', content: '', ts,
+          steps, duration: '', failed: false, label: '上下文压缩',
+        });
+        state.historyTotal = Math.max(state.historyTotal,
+          state.historyStart + state.history.length);
+        renderConversationRail('agent');
+        await saveAgentState(state);
+      }
+    }
     if (compacted) {
       toast(`上下文已压缩：${usageTokenLabel(compacted.before)} → ` +
             `${usageTokenLabel(compacted.after)} tokens`);
@@ -4798,18 +5073,22 @@ async function agentCompact() {
       renderComposerPrimary('agent');
     }
     updateAgentContextMeter();
+    agentKickQueue(state);
   }
 }
 
-async function agentSend() {
-  const text = $('#agentInput').value.trim();
+async function agentSend(options) {
+  options = options || {};
+  const queuedItem = options.queued || null;
+  const text = queuedItem ? queuedItem.text : $('#agentInput').value.trim();
   const model = $('#agentModel').value;
   const mcpOn = $('#agentMcpEnabled') ? $('#agentMcpEnabled').checked : true;
-  if (!text && !imageDraft('agent').length && !fileDraft('agent').length) return;
-  if (imagePending('agent') || filePending('agent')) {
+  if (!text && !imageDraft('agent').length && !fileDraft('agent').length &&
+      !queuedItem) return;
+  if (!queuedItem && (imagePending('agent') || filePending('agent'))) {
     return toast('图片或文件还在读取，请稍候再发送');
   }
-  if (text === '/compact' && !imageDraft('agent').length &&
+  if (!queuedItem && text === '/compact' && !imageDraft('agent').length &&
       !fileDraft('agent').length) {
     $('#agentInput').value = '';
     $('#agentInput').style.height = 'auto';
@@ -4819,7 +5098,40 @@ async function agentSend() {
   if (!CURRENT_AGENT_SESSION) CURRENT_AGENT_SESSION = newSessionId();
   const state = agentEnsureState(CURRENT_AGENT_SESSION);
   if (!state) return;
-  if (state.running || state.starting) return toast('该会话正在执行，请先停止');
+  if (imageDraft('agent').length && !modelHasImages('agent')) {
+    return toast('当前模型未声明图片输入');
+  }
+  if (queuedItem && contentParts(queuedItem.content).images.length &&
+      !modelHasImages('agent')) {
+    return toast('当前模型未声明图片输入');
+  }
+  if (state.running || state.starting) {
+    if (queuedItem) return;
+    if (options.mode === 'steer') {
+      const steerContent = userMessageContent(text, 'agent');
+      if (!steerContent) return;
+      const ts = nowStamp();
+      const accepted = await agentPostSteer(state, steerContent, ts);
+      if (!accepted) {
+        enqueueAgentMessage(state, text);
+        $('#agentInput').value = '';
+        $('#agentInput').style.height = 'auto';
+        renderComposerPrimary('agent');
+        return toast('当前轮次即将结束，已转为排队发送');
+      }
+      clearImages('agent');
+      clearFiles('agent');
+      $('#agentInput').value = '';
+      $('#agentInput').style.height = 'auto';
+      renderComposerPrimary('agent');
+      return toast('已插话，将在当前步骤结束后注入');
+    }
+    enqueueAgentMessage(state, text);
+    $('#agentInput').value = '';
+    $('#agentInput').style.height = 'auto';
+    renderComposerPrimary('agent');
+    return toast('已加入排队，当前轮次结束后自动发送');
+  }
   if (imageDraft('agent').length && !modelHasImages('agent')) {
     return toast('当前模型未声明图片输入');
   }
@@ -4838,10 +5150,12 @@ async function agentSend() {
   state.tools = selectedTools;
   state.status = '运行中…';
   agentSyncState(state);
-  $('#agentInput').value = '';
-  $('#agentInput').style.height = 'auto';
-  const userContent = userMessageContent(text, 'agent');
-  const userTs = nowStamp();
+  if (!queuedItem) {
+    $('#agentInput').value = '';
+    $('#agentInput').style.height = 'auto';
+  }
+  const userContent = queuedItem ? queuedItem.content : userMessageContent(text, 'agent');
+  const userTs = queuedItem ? (queuedItem.ts || nowStamp()) : nowStamp();
   const userIndex = state.historyStart + state.history.length;
   state.history.push({ role: 'user', content: userContent, ts: userTs });
   state.historyTotal = Math.max(state.historyTotal, userIndex + 1);
@@ -4850,8 +5164,10 @@ async function agentSend() {
     prompt: text.slice(0, 80),
   }]);
   agentMsg('user', userContent, userTs, userIndex);
-  clearImages('agent');
-  clearFiles('agent');
+  if (!queuedItem) {
+    clearImages('agent');
+    clearFiles('agent');
+  }
   updateAgentContextMeter();
   renderConversationRail('agent');
   const out = agentMsg('assistant', '');
@@ -4939,6 +5255,10 @@ async function agentSend() {
           }
         } else if (ev[1] === 'inject') {
           agentRenderInjections(out, data.items || []);
+          agentScrollIf(stick);
+        } else if (ev[1] === 'steer') {
+          flushAgentAnswers(out);
+          agentSteerStep(out, data.content || '', data.ts || '');
           agentScrollIf(stick);
         } else if (ev[1] === 'context') {
           state.contextData = data;
@@ -5064,9 +5384,9 @@ async function agentSend() {
       try { return agentCollectSteps(out); }
       catch (e) { return []; }
     })();
-    // 只有原本会写入 history 的最终回答才附加 UI 时间线；不新增空 assistant 项，
-    // 保证发给模型的历史内容与旧逻辑一致。
-    if (acc) {
+    // 没有最终回答但已经有工具/思考步骤的中断轮次也要保存时间线；
+    // 模型上下文由后端单独保存，不能因此丢掉用户看到的执行记录。
+    if (acc || persistedSteps.length) {
       state.history.push({
         role: 'assistant', content: acc, ts: nowStamp(),
         steps: persistedSteps, duration: elapsed,
@@ -5093,6 +5413,8 @@ async function agentSend() {
     renderAgentSessions();
     renderConversationRail('agent');
     await saveAgentState(state);
+    // 排队消息在当前轮次完全落盘后再自动发送，保持一次只运行一轮。
+    agentKickQueue(state);
   }
 }
 
@@ -5711,6 +6033,8 @@ $('#agentDshFile').onchange = e => {
   importAgentDshSession(file);
 };
 $('#btnAgentSend').onclick = () => composerPrimaryAction('agent');
+$('#btnAgentQueue').onclick = () => agentSend({ mode: 'queue' });
+$('#btnAgentSteer').onclick = () => agentSend({ mode: 'steer' });
 $('#btnAgentPlus').onclick = () => openPlusMenu('agent');
 $('#btnAgentModel').onclick = () => openModelMenu('agent');
 $('#btnAgentMcp').onclick = () => { openAgentMcpMenu(); };
@@ -5764,7 +6088,10 @@ $('#agentModel').addEventListener('change', () => {
 $('#chatInput').addEventListener('input', () => renderComposerPrimary('chat'));
 $('#agentInput').addEventListener('input', () => renderComposerPrimary('agent'));
 $('#agentInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); agentSend(); }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    agentSend({ mode: (e.ctrlKey || e.metaKey) ? 'steer' : 'queue' });
+  }
 });
 $('#agentInput').addEventListener('input', e => {
   e.target.style.height = 'auto';
