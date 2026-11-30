@@ -2,6 +2,12 @@
 
 **中文** ｜ [English](README.en.md)
 
+## 🎬 Agent 演示视频
+
+<video src="https://www.donglouqiaoque.com/git_res/dlqq-llm-agent" controls preload="metadata" playsinline width="100%"></video>
+
+如果上面的播放器没有显示，请点击这里播放完整视频：[播放 Agent 演示视频（MP4，27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent)
+
 本项目训练出的权重 ｜ [ModelScope 模型仓库](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
 一套基于 transformers 的极小语言模型工具链：字符级词表、GPT-2 网络结构、从零训练，
@@ -822,6 +828,7 @@ MCP 状态，按钮直接显示正确的开关和工具数量，不需要再点�
 空会话，刷新页面后能恢复这些设置。关闭总开关或某台服务器后，该服务器的 `tools` 不会发送给模型；
 MCP 进程仍保持常驻，其它会话不受影响。多台服务器工具重名时，后端保留先启用的那台，
 避免模型调用歧义。旧会话只有单个 `server` / `tools` 字段时，会自动迁移成一台已启用服务器。
+新建会话不会预先保存空壳；发送第一条消息后立即落盘，刷新、切工作区或重启后都能恢复。
 
 Agent 侧栏的【导入】按钮支持导入 **DSH v4 导出的会话 ZIP**（按当前 DeepSeek Harness
 最新版格式验证；旧版或其他格式不导入）。导入会保留原始用户消息/图片、AI 文本、
