@@ -4,9 +4,11 @@
 
 ## 🎬 Agent 演示视频
 
-![Agent 演示视频（27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
+<video src="https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4" controls></video>
 
-[点此全屏播放完整视频（MP4，27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
+[▶ 点击播放 Agent 演示视频（MP4，27 秒）](https://www.donglouqiaoque.com/git_res/dlqq-llm-agent.mp4)
+
+> Typora 支持上面的 `<video>`；Gitee 仓库 README 会过滤 HTML 视频标签，所以同时保留直接播放链接。
 
 本项目训练出的权重 ｜ [ModelScope 模型仓库](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
