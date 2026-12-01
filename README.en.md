@@ -919,13 +919,26 @@ the MCP popover. The MCP popover lets you:
 
 Each server stores its own enabled state and tool selection; the session JSON keeps
 `mcp_servers`, `mcp_tools`, and the master switch `mcp_enabled`. Toggling a server or tool saves
-immediately, even before the first message (an empty session is created so the settings survive a
-page reload). When the master switch or a specific server is off, that server's `tools` are not
+immediately only for a session that has already sent a user message; an empty draft whose only
+change is MCP/model settings is not persisted and does not appear in the session list. When the
+master switch or a specific server is off, that server's `tools` are not
 sent to the model, while MCP processes stay resident and other sessions are unaffected. If two
 enabled servers expose the same tool name, the backend keeps the first enabled server to avoid
 ambiguous calls. Old sessions that only have the single `server` / `tools` fields are migrated to
-one enabled server automatically. A new session is not saved as an empty shell; after the first
-message is sent it is persisted immediately and survives a reload, workspace switch, or restart.
+one enabled server automatically. A new session is not saved as an empty shell; the first actual
+user message creates and persists it, and it then survives a reload, workspace switch, or restart.
+Refreshing while only MCP settings have changed discards that unsaved draft instead of creating an
+empty session.
+Model-facing MCP names are always `mcp__<serverName>__<rawName>` (normalized to the DeepSeek
+function-name rule with a stable hash when too long); `tools/call` still uses the raw server name.
+The WebUI currently uses Chat Completions, which has no DeepSeek Messages
+`defer_loading` / `tool_addition` protocol. To reduce prompt-cache invalidation when MCP tools
+change, the session stores a tool-declaration snapshot: MCP reconnects, tool reordering, or a
+temporarily unavailable server reuse the exact same `tools` array while the user's selection and
+the tool definitions are unchanged. New tools are appended to the old declaration prefix when
+possible; removal or a same-name schema change rebuilds the declarations, and that one cache loss
+is unavoidable. Tool-catalog changes still inject an addition/removal/current-tools context so the
+model knows the live catalog has changed.
 
 The Agent sidebar's **Import** button imports a **DSH v4 session ZIP** exported by the current
 DeepSeek Harness (validated against its latest format; older or other formats are rejected). The
@@ -954,12 +967,12 @@ from that path on its first request.
 
 Execution is shown as a flat Agent timeline rather than nested bubbles: the turn header shows
 status and elapsed time, and the current step status (for example "calling …" or "… done,
-continuing…") sits immediately after "Running · N s". All **context-injection / reasoning /
-tool-call** rows are collapsed by default, but the headers of system-prompt, tool-definition,
-tool-change, compaction-summary and steering rows stay visible (bodies expand on click), while
-answers and fatal errors that would end the turn (for example a model request timeout or
-max-token truncation) remain visible. Every reasoning row,
-answer, and tool call carries a local-system `YYYY-MM-DD HH:mm:ss.SSS` timestamp. Clicking the
+continuing…") sits immediately after "Running · N s". A collapsed turn keeps only user messages
+(including steering), answers, and fatal errors that end the turn (for example a model request
+timeout or max-token truncation). System prompt, tool definitions, tool changes, context injection,
+reasoning, tool calls and compaction summaries are all hidden while the turn is
+collapsed and remain collapsible when it is expanded. Every answer, reasoning row and tool call
+carries a local-system `YYYY-MM-DD HH:mm:ss.SSS` timestamp. Clicking the
 header expands the history, and each arguments/result block expands on its own. When the turn is
 finished, stopped, or failed, the step status is cleared and no separate "done" text remains in
 the composer. Context injection, reasoning, tool calls/results, and answer segments are persisted
@@ -986,15 +999,18 @@ the full `system` prompt and `tools` definitions are shown on the first request,
 `AGENTS.md` / `CLAUDE.md` baseline, runtime-context snapshot, clock snapshot and tool-catalog
 additions/removals. Later rows appear only when instructions, workspace facts, the clock or the tool
 catalog change; unchanged requests do not repeat them. The system prompt and tool definitions use
-content hashes and appear only on the first request or when their content changes. Expanding a card
-shows the appended content, tagged “first injection / updated / new snapshot”. Manual and automatic
+content hashes and appear only on the first request or when their content changes. All injection
+cards, including system prompt and tool definitions, start collapsed; expanding a card shows the
+appended content, tagged “first injection / updated / new snapshot”. Manual and automatic
 compaction both render a collapsible “Context compacted” card with the full summary (Markdown),
 collapsed by default; when no summary is available it states that trimming completed instead.
 Sending a steering message immediately renders a right-aligned steering bubble; the backend marks it
 as injected when the step boundary claims it.
 External `http(s)` links in model output open in a new tab; relative paths, `file://` URLs or
 addresses the WebUI cannot serve only show a “cannot open link” notice instead of navigating the
-current page to a 404. The page remembers the active tab and session, and refreshing or closing the
+current page to a 404. The page remembers the active tab and session; opening the Agent tab or
+refreshing/reopening the browser restores the latest non-empty Agent conversation first instead of
+starting a new empty chat. Refreshing or closing the
 browser does not stop a running Agent turn: the backend keeps executing and persists the result, so
 reopening the page shows it. Only the Stop button explicitly cancels a running turn.
 Embedding models and local character-level models are not listed in Agent; local character-level
@@ -1062,13 +1078,15 @@ the workspace root and that file are rediscovered and only changes append an upd
 checked per step and appends at most one snapshot every 10 minutes (including tool-continuation
 steps). All dynamic context is appended to the end of the history; older snapshots remain in place
 and the new snapshot declares that it supersedes them, without deleting or rewriting the existing
-prompt prefix (this is essential for prompt-cache hits). Tool schemas are also sorted by name, and
+prompt prefix (this is essential for prompt-cache hits). Tool schemas are sorted by name for the
+initial declaration and new tools are appended to the tail where possible, and
 OpenAI-compatible tool rounds append only assistant/tool messages instead of an extra user message
 that repeats all tool results; that compatibility hint is kept only for local Ollama/Qwen.
-The system prompt also contains stable, name-sorted guidance for the currently
-visible tools. Session rows support rename, delete, and moving to another workspace. Restoring a
-session restores its history, model, MCP server, selected tools, and thinking level; interrupted
-model/tool turns are not replayed automatically.
+The system prompt describes only the identity of a model running on “Donglou Qiaoque AI Agent”
+and generic tool-use constraints; it contains no tool catalog or tool definitions, so adding or
+removing tools never changes the system prompt. Session rows support rename, delete, and moving to
+another workspace. Restoring a session restores its history, model, MCP server, selected tools,
+and thinking level; interrupted model/tool turns are not replayed automatically.
 
 The **＋** menu at the left of the composer groups images, text files, and commands:
 
@@ -1174,7 +1192,10 @@ token usage: input (cached-hit / uncached), output, and cache hit rate. The rate
 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`, OpenAI's
 `prompt_tokens_details.cached_tokens`, and similar fields. Agent tool steps are aggregated by token
 weight; missing cache fields show “—” rather than 0%. Session totals are persisted in the session
-JSON and survive reopening the session. Local character-level models and Ollama models without
+JSON and survive reopening the session. Opening an existing session restores the last saved context
+ring, cache hit rate, and turn/session token display directly instead of estimating different values
+from the current history; old sessions without a saved context snapshot fall back to the last real
+`prompt_tokens`. Local character-level models and Ollama models without
 cache accounting do not show token/cache metrics.
 
 ---

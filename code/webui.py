@@ -241,6 +241,35 @@ def save_workspace_registry(data):
             json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def remember_last_session(sid, kind, workspace_id=""):
+    """更新“最后活跃会话”；后台轮次落盘不走前端保存时也必须更新。"""
+    sid = str(sid or "").strip()
+    if not sid:
+        return
+    try:
+        reg = load_workspace_registry()
+        if kind == "chat":
+            reg["last_chat_session"] = sid
+        else:
+            wid = str(workspace_id or "").strip()
+            if not wid:
+                data = load_session(sid) or {}
+                wid = str(data.get("workspace_id") or "").strip()
+            if not wid:
+                wid = str((default_workspace(reg) or {}).get("id") or "")
+            if not wid:
+                return
+            last = reg.get("last_agent_session")
+            if not isinstance(last, dict):
+                last = {}
+            last[wid] = sid
+            reg["last_agent_session"] = last
+            reg["last_agent_workspace"] = wid
+        save_workspace_registry(reg)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def default_workspace(registry=None):
     reg = registry or load_workspace_registry()
     default_dir = os.path.normcase(_canonical_path(DEFAULT_WORKSPACE_DIR))
@@ -599,6 +628,12 @@ def list_sessions(kind=None, workspace=None):
             item_kind = data.get("kind") or "chat"
             if kind and item_kind != kind:
                 continue
+            if item_kind == "agent":
+                # 只有真正发送过用户消息的 Agent 会话才出现在列表里；
+                # 仅改过 MCP/模型设置的空草稿不保存、也不展示。
+                if not any(isinstance(m, dict) and m.get("role") == "user"
+                           for m in (data.get("history") or [])):
+                    continue
             if item_kind == "agent" and workspace:
                 wid = data.get("workspace_id")
                 legacy_ok = (wid == legacy_id and workspace == default_id)
@@ -609,6 +644,8 @@ def list_sessions(kind=None, workspace=None):
                         "title": data.get("title") or "新会话",
                         "updated_at": data.get("updated_at") or 0,
                         "model": data.get("model") or "",
+                        "empty": not (data.get("history") or
+                                      data.get("model_history")),
                         "running": bool(item_kind == "agent"
                                         and data.get("id") in running_ids)})
         except (OSError, ValueError):
@@ -858,6 +895,14 @@ def save_session(body):
     if not history and history_start == 0 and isinstance(old_history, list) \
             and old_history:
         return old
+    # Agent 会话只有在真正发送过用户消息后才落盘；仅修改 MCP/模型等
+    # 设置的空草稿不创建 session 文件，避免列表里堆积“新会话”。
+    if kind == "agent":
+        def _has_user_message(items):
+            return any(isinstance(item, dict) and item.get("role") == "user"
+                       for item in (items or []))
+        if not _has_user_message(history):
+            return old if isinstance(old, dict) else None
     if not sid:
         sid = uuid.uuid4().hex
     title = str(body.get("title") or "").strip()
@@ -976,6 +1021,9 @@ def save_session(body):
         "model_history": ((old or {}).get("model_history")
                           if kind == "agent" else None),
         "last_usage": (old or {}).get("last_usage"),
+        "last_context": ((old or {}).get("last_context")
+                         if isinstance((old or {}).get("last_context"), dict)
+                         else None),
         "usage_totals": (old or {}).get("usage_totals"),
         "last_time_context": (old or {}).get("last_time_context"),
         # 仿 DSH tokenMeter 的 provider usage 校准系数；普通保存不能覆盖。
@@ -986,6 +1034,12 @@ def save_session(body):
             if isinstance((old or {}).get("tool_catalog_snapshot"), list)
             else ((old or {}).get("tools")
                   if isinstance((old or {}).get("tools"), list) else None)),
+        # Chat Completions 没有 defer_loading 工具协议；保存会话级工具
+        # 声明快照，MCP 重连/重排但有效工具未变时复用同一 tools 前缀。
+        "tool_snapshot": (
+            (old or {}).get("tool_snapshot")
+            if isinstance((old or {}).get("tool_snapshot"), dict)
+            else None),
         # DSH 风格上下文快照：前端保存会话时不能覆盖后端刚写入的基线/摘要。
         "context_snapshot": (old or {}).get("context_snapshot"),
         "instruction_snapshot": (old or {}).get("instruction_snapshot"),
@@ -1004,17 +1058,7 @@ def save_session(body):
     with SESSION_LOCK:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        reg = load_workspace_registry()
-        if kind == "chat":
-            reg["last_chat_session"] = sid
-        else:
-            last = reg.get("last_agent_session")
-            if not isinstance(last, dict):
-                last = {}
-            last[wid] = sid
-            reg["last_agent_session"] = last
-            reg["last_agent_workspace"] = wid
-        save_workspace_registry(reg)
+    remember_last_session(sid, kind, wid)
     return data
 
 
@@ -1092,6 +1136,9 @@ def save_session_model_history(sid, messages, updates=None):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            remember_last_session(
+                sid, data.get("kind") or "agent",
+                data.get("workspace_id") or "")
             return True
         except OSError:
             return False
@@ -1603,10 +1650,8 @@ def mcp_reconnect_worker(sid, server, claimed=False):
                           last_error="")
         try:
             tools = client.list_tools()
-            mcp_update_status(sid, ok=True, tools=[
-                {"name": t.get("name"), "description": t.get("description") or ""}
-                for t in tools if isinstance(t, dict)
-            ], error="")
+            mcp_update_status(sid, ok=True, tools=_mcp_public_tools(
+                server, tools), error="")
         except Exception as e:
             mcp_mark_unhealthy(sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
     except Exception as e:
@@ -1659,11 +1704,9 @@ def mcp_supervise_loop():
                        for item in notifications):
                     try:
                         tools = client.list_tools()
-                        mcp_update_status(sid, ok=True, state="connected", tools=[
-                            {"name": t.get("name"),
-                             "description": t.get("description") or ""}
-                            for t in tools if isinstance(t, dict)
-                        ], error="")
+                        mcp_update_status(
+                            sid, ok=True, state="connected",
+                            tools=_mcp_public_tools(server, tools), error="")
                     except Exception as e:
                         mcp_mark_unhealthy(
                             sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
@@ -1763,14 +1806,31 @@ def save_mcp_status(status):
         pass
 
 
+def _mcp_public_tools(server, tools):
+    """MCP 状态里的工具统一附带模型侧稳定公共名（mcp__server__raw）。"""
+    server_name = str((server or {}).get("name") or
+                      (server or {}).get("id") or "")
+    out = []
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        raw_name = str(tool.get("name") or "").strip()
+        if not raw_name:
+            continue
+        out.append({
+            "name": raw_name,
+            "public_name": mcp_client.public_tool_name(server_name, raw_name),
+            "description": tool.get("description") or "",
+        })
+    return out
+
+
 def _mcp_status_one(server, timeout=20):
     try:
         client = start_mcp_client(server)
         tools = client.list_tools()
-        return {"ok": True, "state": "connected", "tools": [
-            {"name": t.get("name"), "description": t.get("description") or ""}
-            for t in tools if isinstance(t, dict) and t.get("name")
-        ], "error": ""}
+        return {"ok": True, "state": "connected",
+                "tools": _mcp_public_tools(server, tools), "error": ""}
     except Exception as e:
         return {"ok": False, "tools": [], "error": f"{type(e).__name__}: {e}"}
 
@@ -2543,19 +2603,6 @@ def _same_model_message(left, right):
                 == json.dumps(right.get("content"), ensure_ascii=False, sort_keys=True))
     except (TypeError, ValueError):
         return False
-
-
-def _agent_tool_guidance(tools):
-    names = sorted({str(t.get("function", {}).get("name") or "")
-                    for t in tools or []
-                    if isinstance(t, dict) and t.get("function")})
-    names = [n for n in names if n]
-    if not names:
-        return "当前没有可用工具，不要生成工具调用。"
-    return ("可用工具：" + "、".join(names) + "。\n"
-            "工具名和参数必须来自 tools 定义；写入大文件时分块创建/追加，"
-            "不要在一次工具调用中塞入过长内容。调用失败时先检查参数和工作区，"
-            "不要反复用相同参数重试。")
 
 
 def _workspace_instruction_files(workspace_path, touched_paths=None):
@@ -3731,6 +3778,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 完整模型历史只给后端续聊用，不回传浏览器；导入会话可能很大。
                 data = dict(data)
                 data.pop("model_history", None)
+                # 工具声明快照只给后端复用缓存前缀，不把完整 schema 回传浏览器。
+                data.pop("tool_snapshot", None)
                 data["running"] = _agent_session_running(sid)
                 extra = {}
                 if (qs.get("history_page") or [""])[0]:
@@ -3858,7 +3907,20 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_mcp_status()
                 st[sid] = status
                 save_mcp_status(st)
-            self._json({"ok": bool(status.get("ok")), "tools": status.get("tools") or [],
+            server_name = str(server.get("name") or sid or "")
+            public_tools = []
+            for tool in status.get("tools") or []:
+                if not isinstance(tool, dict):
+                    continue
+                raw_name = str(tool.get("name") or "")
+                public_tools.append({
+                    "name": raw_name,
+                    "public_name": mcp_client.public_tool_name(
+                        server_name, raw_name),
+                    "description": tool.get("description") or "",
+                })
+            self._json({"ok": bool(status.get("ok")),
+                        "tools": public_tools,
                         "error": status.get("error") or ""})
         elif path == "/api/events":
             self._events()
@@ -4551,9 +4613,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._err(502, f"MCP 连接失败：{type(e).__name__}: {e}")
         status = load_mcp_status()
-        public_tools = [
-            {"name": t.get("name"), "description": t.get("description") or ""}
-            for t in tools if isinstance(t, dict) and t.get("name")]
+        public_tools = _mcp_public_tools(cfg, tools)
         status[cfg["id"]] = {
             "ok": True,
             "tools": public_tools,
@@ -4563,10 +4623,7 @@ class Handler(BaseHTTPRequestHandler):
         if persistent:
             mcp_update_status(cfg["id"], ok=True, state="connected",
                               tools=public_tools, error="")
-        self._json({"ok": True, "server": cfg["name"], "tools": [
-            {"name": t.get("name"), "description": t.get("description") or ""}
-            for t in tools if isinstance(t, dict)
-        ]})
+        self._json({"ok": True, "server": cfg["name"], "tools": public_tools})
 
     def _mcp_restart(self, body):
         sid = str(body.get("id") or "").strip()
@@ -4584,14 +4641,10 @@ class Handler(BaseHTTPRequestHandler):
                               error=f"{type(e).__name__}: {e}")
             _mcp_start_reconnect(sid, server)
             return self._err(502, f"MCP 重启失败：{type(e).__name__}: {e}")
+        public_tools = _mcp_public_tools(server, tools)
         mcp_update_status(sid, ok=True, state="connected", attempts=0,
-                          last_error="", error="", tools=[
-            {"name": t.get("name"), "description": t.get("description") or ""}
-            for t in tools if isinstance(t, dict) and t.get("name")])
-        self._json({"ok": True, "state": "connected", "tools": [
-            {"name": t.get("name"), "description": t.get("description") or ""}
-            for t in tools if isinstance(t, dict)
-        ]})
+                          last_error="", error="", tools=public_tools)
+        self._json({"ok": True, "state": "connected", "tools": public_tools})
 
     def _openai_test(self, body):
         try:
@@ -4755,6 +4808,7 @@ class Handler(BaseHTTPRequestHandler):
             selected_names = None
             if isinstance(selected, list) and selected:
                 selected_names = {str(x) for x in selected}
+            current_catalog_names = []
             if server_entries and selected_names:
                 for srv in server_entries:
                     try:
@@ -4767,26 +4821,143 @@ class Handler(BaseHTTPRequestHandler):
                     server_clients[srv["id"]] = client
                     chosen = [t for t in all_tools
                               if isinstance(t, dict) and t.get("name") in selected_names]
-                    for tool in mcp_client.openai_tools(chosen):
+                    valid_chosen = [t for t in chosen
+                                    if str(t.get("name") or "").strip()]
+                    server_name = str(srv.get("name") or srv.get("id") or "")
+                    projected = mcp_client.openai_tools(
+                        valid_chosen,
+                        name_fn=lambda raw, sn=server_name:
+                        mcp_client.public_tool_name(sn, raw))
+                    for raw_tool, tool in zip(valid_chosen, projected):
                         fn = tool.get("function") if isinstance(tool, dict) else None
                         name = fn.get("name") if isinstance(fn, dict) else None
-                        # 多个服务器的工具重名时只保留先启用的一台，避免模型调用歧义。
-                        if not name or name in allowed_tool_server:
+                        raw_name = str(raw_tool.get("name") or "").strip()
+                        # 多个服务器的公共名冲突时只保留先启用的一台。
+                        if not name or not raw_name or name in allowed_tool_server:
                             continue
-                        allowed_tool_server[name] = srv["id"]
+                        allowed_tool_server[name] = {
+                            "server_id": srv["id"],
+                            "raw_name": raw_name,
+                        }
                         tools.append(tool)
+                        current_catalog_names.append(name)
             allowed_names = set(allowed_tool_server)
             # Prompt cache 按前缀匹配；工具 schema 顺序必须稳定。MCP 服务器
             # 返回顺序或前端勾选顺序变化都会让整个 tools 前缀失效。
             tools.sort(key=lambda tool: str(
                 ((tool.get("function") or {}).get("name") or "")
                 if isinstance(tool, dict) else ""))
+            current_catalog_names = sorted(set(current_catalog_names))
+            current_selection = sorted(
+                str(x) for x in (selected_names or set()) if str(x).strip())
             server_label = _mcp_servers_label(server_entries)
             session_id = _session_id(body.get("session_id")) or _session_id(body.get("id"))
             # 先等旧请求完成中断上下文落盘，再读取 model_history；否则同会话
             # 停止后立刻发下一条会读到旧检查点，看起来像“中断段丢了”。
             agent_runtime = _agent_runtime_register(session_id)
             session = load_session(session_id) if session_id else None
+
+            # DSH 在 DeepSeek Messages 协议里用 defer_loading/tool_addition
+            # 保留工具前缀；Chat Completions 没有该协议。这里用会话级工具
+            # 声明快照做等价折中：只要用户勾选和工具定义没变，MCP 重连、
+            # 重排或暂时不可用都复用上一轮完全相同的 tools 数组，避免无谓
+            # 的 prompt cache 失效。用户显式增删工具或同名 schema 变化时
+            # 才重建快照（这一次缓存损失无法避免）。
+            session_tool_snapshot = (
+                session.get("tool_snapshot")
+                if isinstance(session, dict) and
+                isinstance(session.get("tool_snapshot"), dict) else None)
+
+            def _json_signature(value):
+                return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                  separators=(",", ":"))
+
+            def _snapshot_reuse():
+                if not session_tool_snapshot:
+                    return False
+                if session_tool_snapshot.get("selection") != current_selection:
+                    return False
+                snap_tools = session_tool_snapshot.get("tools")
+                snap_routes = session_tool_snapshot.get("routes")
+                if not isinstance(snap_tools, list) or not isinstance(snap_routes, dict):
+                    return False
+                if tool_errors:
+                    # 服务器暂时不可用不等于工具被删除：保留旧声明，等恢复。
+                    return True
+                return (_json_signature(snap_tools) == _json_signature(tools) and
+                        _json_signature(snap_routes) ==
+                        _json_signature(allowed_tool_server))
+
+            if _snapshot_reuse():
+                tools = list(session_tool_snapshot.get("tools") or [])
+                allowed_tool_server = dict(
+                    session_tool_snapshot.get("routes") or {})
+                allowed_names = set(allowed_tool_server)
+                tool_snapshot = session_tool_snapshot
+            else:
+                merged_snapshot = None
+                # DSH 的 addition-only 路径把新工具追加在旧声明之后；
+                # Chat Completions 也尽量保持旧 tools 前缀，只在尾部追加。
+                if session_tool_snapshot and not tool_errors:
+                    old_selection = list(
+                        session_tool_snapshot.get("selection") or [])
+                    old_tool_list = session_tool_snapshot.get("tools")
+                    old_routes = session_tool_snapshot.get("routes")
+                    if (isinstance(old_tool_list, list) and
+                            isinstance(old_routes, dict) and
+                            not (set(old_selection) - set(current_selection))):
+                        old_by_name = {}
+                        for tool in old_tool_list:
+                            fn = tool.get("function") if isinstance(tool, dict) else None
+                            n = fn.get("name") if isinstance(fn, dict) else None
+                            if n:
+                                old_by_name[n] = tool
+                        current_by_name = {}
+                        current_routes = {}
+                        for tool in tools:
+                            fn = tool.get("function") if isinstance(tool, dict) else None
+                            n = fn.get("name") if isinstance(fn, dict) else None
+                            if n:
+                                current_by_name[n] = tool
+                                current_routes[n] = allowed_tool_server.get(n)
+                        unchanged = bool(old_by_name)
+                        for name, tool in old_by_name.items():
+                            if (_json_signature(current_by_name.get(name)) !=
+                                    _json_signature(tool) or
+                                    _json_signature(current_routes.get(name)) !=
+                                    _json_signature(old_routes.get(name))):
+                                unchanged = False
+                                break
+                        if unchanged:
+                            appended = [tool for name, tool in current_by_name.items()
+                                        if name not in old_by_name]
+                            appended.sort(
+                                key=lambda tool: str(
+                                    ((tool.get("function") or {}).get("name") or "")))
+                            merged_tools = list(old_tool_list) + appended
+                            merged_routes = dict(old_routes)
+                            for tool in appended:
+                                fn = tool.get("function") or {}
+                                name = str(fn.get("name") or "")
+                                if name:
+                                    merged_routes[name] = current_routes.get(name)
+                            merged_snapshot = {
+                                "selection": current_selection,
+                                "tools": merged_tools,
+                                "routes": merged_routes,
+                            }
+                if merged_snapshot is None:
+                    merged_snapshot = {
+                        "selection": current_selection,
+                        "tools": tools,
+                        "routes": allowed_tool_server,
+                    }
+                tool_snapshot = merged_snapshot
+                tools = list(tool_snapshot.get("tools") or [])
+                allowed_tool_server = dict(tool_snapshot.get("routes") or {})
+                allowed_names = set(allowed_tool_server)
+                if isinstance(session, dict):
+                    session["tool_snapshot"] = tool_snapshot
 
             def agent_cancelled():
                 """用户显式点停止才取消；浏览器关闭 SSE 不取消后台轮次。"""
@@ -4806,7 +4977,9 @@ class Handler(BaseHTTPRequestHandler):
                     if isinstance(cp_updates, dict):
                         for key in ("last_time_context", "context_snapshot",
                                     "instruction_snapshot", "instruction_paths",
-                                    "tool_catalog_snapshot", "system_prompt_hash",
+                                    "tool_catalog_snapshot", "tool_snapshot",
+                                    "last_context", "last_usage", "usage_totals",
+                                    "system_prompt_hash",
                                     "tools_schema_hash", "token_scale"):
                             if key in cp_updates:
                                 session[key] = cp_updates[key]
@@ -4818,6 +4991,18 @@ class Handler(BaseHTTPRequestHandler):
             elif runtime_checkpoint and not session:
                 # 会话文件不可读时 checkpoint 也无从挂载，留给后续人工处理。
                 pass
+            # checkpoint 可能保存了比 session 更晚的工具声明快照；优先使用它，
+            # 避免恢复轮次时又切回旧 tools 前缀。
+            if isinstance(session, dict):
+                cp_tool_snapshot = session.get("tool_snapshot")
+                if (isinstance(cp_tool_snapshot, dict) and
+                        _json_signature(cp_tool_snapshot) !=
+                        _json_signature(tool_snapshot)):
+                    tool_snapshot = cp_tool_snapshot
+                    tools = list(tool_snapshot.get("tools") or [])
+                    allowed_tool_server = dict(
+                        tool_snapshot.get("routes") or {})
+                    allowed_names = set(allowed_tool_server)
             stored_history = (session.get("model_history")
                               if isinstance(session, dict) else None)
             if isinstance(stored_history, list) and stored_history:
@@ -4857,13 +5042,7 @@ class Handler(BaseHTTPRequestHandler):
                         })
                 except (OSError, TypeError, ValueError):
                     pass
-            tool_catalog_names = []
-            for tool in tools:
-                fn = tool.get("function") if isinstance(tool, dict) else None
-                name = fn.get("name") if isinstance(fn, dict) else None
-                if name and name not in tool_catalog_names:
-                    tool_catalog_names.append(str(name))
-            tool_catalog_names = sorted(tool_catalog_names)
+            tool_catalog_names = list(current_catalog_names)
             previous_tool_names = (session.get("tool_catalog_snapshot")
                                    if isinstance(session, dict) else None)
             if (not isinstance(previous_tool_names, list) and
@@ -4891,6 +5070,10 @@ class Handler(BaseHTTPRequestHandler):
                                      if x not in tool_catalog_names]
                     tool_catalog_message = _render_tool_catalog_message(
                         added_tools, removed_tools, tool_catalog_names)
+            last_context_data = (
+                session.get("last_context")
+                if isinstance(session, dict) and
+                isinstance(session.get("last_context"), dict) else None)
             if body.get("compact"):
                 _agent_runtime_deactivate(session_id, agent_runtime)
                 history = (session.get("model_history")
@@ -4909,12 +5092,16 @@ class Handler(BaseHTTPRequestHandler):
                     api, upstream, history, ctx, out_budget, tools, force=True,
                     meta=compact_meta, scale=token_scale)
                 after = context_tokens(compacted, tools, token_scale)
+                last_context_data = {"used": after, "total": ctx,
+                                     "output": out_budget}
                 saved = save_session_model_history(
                     session_id, compacted,
                     {"last_time_context": session.get("last_time_context"),
                      # 压缩可能带走运行时快照；下一轮重新注入。
                      "context_snapshot": None, "instruction_snapshot": None,
                      "tool_catalog_snapshot": tool_catalog_names,
+                     "tool_snapshot": tool_snapshot,
+                     "last_context": last_context_data,
                      "system_prompt_hash": (session or {}).get(
                          "system_prompt_hash"),
                      "tools_schema_hash": (session or {}).get(
@@ -4959,13 +5146,13 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(item, dict) and item.get("role") == "user":
                     last_user = item
                     break
+            # 系统提示词不携带工具目录/工具定义：工具变化不应改写 system prompt，
+            # 否则会破坏前缀缓存；工具定义仍作为请求参数和独立注入卡片展示。
             system_prompt = (
-                "你是带 MCP 工具调用的 Agent。只能调用 tools 列表中真实存在的工具名，"
-                "不要编造工具名，也不要把工具调用写进普通文本。创建文件时优先使用文件"
-                "写入工具；内容过长时拆成多次创建/追加，不要在一次工具调用里塞入过长内容。"
-                if tools else
-                "你是普通对话助手。当前没有启用任何 MCP 工具，不要生成工具调用，直接回答用户。")
-            system_prompt += "\n\n" + _agent_tool_guidance(tools)
+                "你是运行在「鸫楼桥鹊 AI Agent」上的模型。请直接、准确地回答用户。"
+                "当前请求如果提供了 tools，只能调用其中真实存在的工具名，不要编造"
+                "工具名，也不要把工具调用写进普通文本；没有提供 tools 时不要生成"
+                "工具调用。")
             # 系统提示词和工具定义不进入 model_history，但 DSH 会在时间线显示
             # 完整的 system prompt / 工具目录；这里按内容哈希只显示首次和更新。
             system_prompt_hash = hashlib.sha256(
@@ -5126,6 +5313,10 @@ class Handler(BaseHTTPRequestHandler):
             last_compaction_summary = ""
             started_tool_calls = set()
             last_checkpoint_signature = None
+            last_context_data = (
+                session.get("last_context")
+                if isinstance(session, dict) and
+                isinstance(session.get("last_context"), dict) else None)
 
             def persist_agent_model_history(extra_text=""):
                 """把当前模型消息持久化；中断/报错/成功都走同一出口。
@@ -5181,6 +5372,8 @@ class Handler(BaseHTTPRequestHandler):
                                                   else instruction_digest),
                          "instruction_paths": known_instruction_paths,
                          "tool_catalog_snapshot": tool_catalog_names,
+                         "tool_snapshot": tool_snapshot,
+                         "last_context": last_context_data,
                          "system_prompt_hash": system_prompt_hash,
                          "tools_schema_hash": tools_schema_hash,
                          "token_scale": token_scale,
@@ -5217,6 +5410,8 @@ class Handler(BaseHTTPRequestHandler):
                                               else instruction_digest),
                      "instruction_paths": known_instruction_paths,
                      "tool_catalog_snapshot": tool_catalog_names,
+                     "tool_snapshot": tool_snapshot,
+                     "last_context": last_context_data,
                      "system_prompt_hash": system_prompt_hash,
                      "tools_schema_hash": tools_schema_hash,
                      "token_scale": token_scale},
@@ -5348,11 +5543,12 @@ class Handler(BaseHTTPRequestHandler):
                                     - _context_safety(context_total))
                     output_budget = min(output_budget, available)
                     payload["max_tokens"] = output_budget
-                self._sse("context", {
+                last_context_data = {
                     "used": used_now,
                     "total": context_total,
                     "output": output_budget,
-                })
+                }
+                self._sse("context", last_context_data)
                 if backend == "openai":
                     payload.update(openai_thinking_payload(
                         thinking_info, thinking, api=api))
@@ -5566,31 +5762,39 @@ class Handler(BaseHTTPRequestHandler):
                             text = f"工具不存在：{name}"
                             is_error = True
                         else:
-                            tool_server_id = allowed_tool_server[name]
+                            route = allowed_tool_server.get(name) or {}
+                            tool_server_id = route.get("server_id")
+                            raw_name = route.get("raw_name") or name
                             tool_server = next(
                                 (s for s in server_entries
                                  if s.get("id") == tool_server_id), None)
-                            tool_client = server_clients.get(tool_server_id)
-                            try:
-                                entry_now = mcp_entry(tool_server_id)
-                                if (tool_client is None or not tool_client.alive() or
-                                        (entry_now and entry_now.get("state") in
-                                         ("reconnecting", "failed"))):
-                                    tool_client = ensure_mcp_client(tool_server)
-                                    server_clients[tool_server_id] = tool_client
-                                started_tool_calls.add(str(call.get("id") or ""))
-                                save_agent_started_calls(
-                                    session_id, started_tool_calls)
-                                result = tool_client.call_tool(name, args, meta=agent_meta)
-                                text = mcp_client.tool_result_text(result)
-                                is_error = bool(result.get("isError")) if isinstance(result, dict) else False
-                            except Exception as e:
-                                text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
+                            if tool_server is None:
+                                text = (f"工具所在 MCP 服务器当前不可用：{name}；"
+                                        "请先重连服务器或改用其他工具")
                                 is_error = True
-                                # 工具调用层异常通常意味着连接已失效；立即标记并重连，
-                                # 不等下一次工具调用或监控轮询。
-                                if tool_server:
-                                    mcp_mark_unhealthy(tool_server.get("id"), text)
+                            else:
+                                tool_client = server_clients.get(tool_server_id)
+                                try:
+                                    entry_now = mcp_entry(tool_server_id)
+                                    if (tool_client is None or not tool_client.alive() or
+                                            (entry_now and entry_now.get("state") in
+                                             ("reconnecting", "failed"))):
+                                        tool_client = ensure_mcp_client(tool_server)
+                                        server_clients[tool_server_id] = tool_client
+                                    started_tool_calls.add(str(call.get("id") or ""))
+                                    save_agent_started_calls(
+                                        session_id, started_tool_calls)
+                                    result = tool_client.call_tool(
+                                        raw_name, args, meta=agent_meta)
+                                    text = mcp_client.tool_result_text(result)
+                                    is_error = bool(result.get("isError")) if isinstance(result, dict) else False
+                                except Exception as e:
+                                    text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
+                                    is_error = True
+                                    # 工具调用层异常通常意味着连接已失效；立即标记并重连，
+                                    # 不等下一次工具调用或监控轮询。
+                                    if tool_server:
+                                        mcp_mark_unhealthy(tool_server.get("id"), text)
                         self._sse("tool_result", {"name": name, "text": text,
                                                    "index": indexes[i],
                                                    "is_error": is_error})

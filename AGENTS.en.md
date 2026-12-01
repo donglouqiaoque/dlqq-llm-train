@@ -220,7 +220,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/openai/test` | detect only the selected API (draft allowed); saved configs also update status and return model/thinking capability |
 | POST | `/api/openai/model` | save one model's manual capability overrides (context, output, tools, input types, reasoning levels) |
 | GET | `/api/sessions` | session list; `?id=` returns one; `?id=&history_page=1&history_turns=5&history_before=<n>` returns the latest 5 user turns plus `history_total` / `history_start` / `history_has_more` / user-turn `history_outline` (legacy `history_limit=<messages>` is still accepted); `?kind=chat\|agent&workspace=` filters; Agent sessions include `running` while a backend turn continues in the background |
-| POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace, queued messages `queue`); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list, `mcp_tools` stores each server's tool selection, and `mcp_available_tools` stores the last complete catalog for addition/removal detection; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
+| POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace, queued messages `queue`); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list, `mcp_tools` stores each server's tool selection, and `mcp_available_tools` stores the last complete catalog for addition/removal detection; `tool_snapshot` is a backend-only tool-declaration snapshot that ordinary saves must not overwrite; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
 | POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/dsh_imports/<session>/media` and served lazily by `GET /session-media/<session>/<file>` |
 | POST | `/api/sessions/delete` | permanently delete a session; the body must include `confirm_workspace` and `confirm_name` exactly matching the owning workspace name and session title, then its attachment cache, DSH import media and checkpoint are cleaned up |
 | POST | `/api/sessions/rename` | rename a session |
@@ -232,7 +232,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
-| GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select |
+| GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot” tag; compaction summaries also arrive as `inject.items` with `kind=compaction`; `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts`; returns `accepted=true, placement=steering` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary. Closing the browser SSE is not a stop |
@@ -375,6 +375,16 @@ dropped and new tools are selected by default. Each request compares the actual 
 `tool_catalog_snapshot` and, when it changes, injects a “The available tool catalog changed”
 context listing added/removed/current tools (modeled on DSH's tool addition/removal records). An
 already dispatched non-idempotent tool call is never replayed automatically.
+Model-facing MCP names are `mcp__<serverName>__<rawName>` (normalized to DeepSeek function-name
+rules with a stable hash for long/invalid names); `tools/call` still uses the raw name.
+`/api/agent/tools` returns both the raw `name` and `public_name`; the Agent selector displays
+`public_name` but stores the raw selection. The WebUI uses Chat Completions, which has no DeepSeek
+Messages `defer_loading` / `tool_addition` protocol. To reduce prompt-cache invalidation, the
+session JSON stores a backend-only `tool_snapshot` (`selection` / `tools` / `routes`): while the
+user selection and tool definitions are unchanged, MCP reconnects, reordering, or a temporarily
+unavailable server reuse exactly the same `tools` array; new tools are appended to the old
+declaration tail when possible; tool removal or a same-name schema change rebuilds declarations
+and accepts that one cache loss. `GET /api/sessions?id=` omits the full `tool_snapshot`.
 Agent accepts API models whose `tool_use` is `native` or `unknown`, hiding only explicit `none`;
 MCP is multi-server: `mcp_enabled` is the session master switch, `mcp_servers` stores the enabled
 server id list, and `mcp_tools` stores each server's tool selection. The composer popover can
@@ -384,9 +394,12 @@ backend pulls tools from every enabled server and routes each call back to the o
 When two enabled servers expose the same tool name, the first enabled server wins. With the
 master switch or a specific server off, its tools are neither sent nor executed while MCP
 processes stay resident; enabled-but-zero-tools also sends no `tools`, and the two states are
-stored separately. Server/tool changes are saved immediately; changing MCP settings in a session
-with no messages still saves an empty “new session” so the setup survives a reload. A new session
-is not saved as an empty shell when **＋** is pressed; it is persisted after the first message. That
+stored separately. Server/tool changes are saved immediately only for a session that has already
+sent a user message; an empty draft whose only change is MCP/model settings is not persisted and
+does not appear in the session list. A new session
+is not saved as an empty shell when **＋** is pressed; the first actual user message creates and
+persists it. Refreshing after only MCP settings changed discards that unsaved draft instead of
+creating an empty session. That
 first-turn model-history save also writes `workspace_id` and a title, so a session does not become
 invisible when the front-end save fails. The
 first time the Agent tab opens, a draft session is created and the MCP master switch/tool count is
@@ -429,10 +442,11 @@ With tools it loops over
 each round uses SSE, the final answer streams token by token; the turn header shows status and
 elapsed time, and the current step status (for example "calling …" or "… done, continuing…")
 sits immediately after "Running · N s"; it is cleared when the turn finishes, stops, or fails, and
-no separate "done" status remains in the composer. Context-injection / reasoning / tool-call
-history is collapsed by default, but the headers/bubbles of system-prompt, tool-definition,
-tool-change, compaction-summary and steering rows stay visible; answers and fatal errors that end the turn
-stay visible. Clicking the header expands it and each argument/result block expands independently.
+no separate "done" status remains in the composer. **Timeline folding rule: when a turn is
+collapsed, only user messages (including steering), answers, and fatal errors that end the turn
+remain visible. System prompt, tool definitions, tool changes, context injection, reasoning, tool
+calls, and compaction summaries must all be collapsible/hidden; expanding the turn exposes them
+again.** Clicking the header expands it and each argument/result block expands independently.
 Context injection, reasoning, tool calls/results, and answer segments are persisted in the
 UI-only `steps` field of each assistant `history` entry and rebuilt when the session is reopened;
 `_strip_ui_messages` removes `steps` before sending to the model, so the model context still comes
@@ -442,7 +456,9 @@ hides that preview and shows the full reasoning text.
 An `inject` event is sent when this turn actually appends `AGENTS.md` / runtime-context / clock
 snapshot / tool-catalog-change messages, and on the first request it also shows the complete
 `system` prompt and `tools` definitions. Later requests show only content-hash changes; unchanged
-requests do not repeat them. Injection is scoped to the Agent session that issued the request.
+requests do not repeat them. All injection cards, including system prompt and tool definitions,
+start collapsed and stay folded until the user expands the turn/card. Injection is scoped to the
+Agent session that issued the request.
 Manual and automatic compaction both inject the full summary into that session and render a
 collapsed “Context compacted” card (with a trimming note when no summary is available). Sending a
 steering message immediately renders a right-aligned bubble, marked injected when the step boundary
@@ -489,18 +505,25 @@ tool touching a file is rediscovered; the clock is checked per step and appends 
 10 minutes (including tool-continuation steps). Context snapshots are append-only, following DSH:
 older snapshots stay in the history prefix and the new snapshot text says it supersedes them;
 deleting or rewriting old messages would invalidate the prompt cache after that point. Tool schemas
-are sorted by name, and OpenAI-compatible tool rounds do not append an extra user message that
+are sorted by name for the initial declaration and new tools are appended to the tail where
+possible, and OpenAI-compatible tool rounds do not append an extra user message that
 repeats all tool results; that compatibility hint is kept only for local Ollama/Qwen. The session
 JSON stores `context_snapshot`, `instruction_snapshot`, and `instruction_paths`; frontend saves
 must not overwrite these fields.
-The system prompt carries stable, name-sorted guidance for visible tools. MCP tool calls prefer the
+The system prompt only states that the model runs on “Donglou Qiaoque AI Agent” and gives generic
+tool-use constraints; it contains no tool catalog or definitions, so tool changes never rewrite it.
+MCP tool calls prefer the
 **session's owning workspace** path over the temporary page selection. Workspace paths are chosen
 through `/api/workspaces/pick`, which opens the native directory dialog. Sessions support rename,
 delete, and moving to another
 workspace (`/api/sessions/move`); deletion is irreversible, the front-end dialog requires the
 workspace and session names, and `/api/sessions/delete` validates both again; after a move, every
-MCP call still reads the session's current `workspace_id`. Each turn auto-saves; restoring a session restores history, model, MCP, tools, and
-thinking. The Chat / Agent sidebar can be collapsed and resized by dragging its right edge; the
+MCP call still reads the session's current `workspace_id`. Each turn auto-saves; restoring a session
+restores history, model, MCP, tools, and thinking. Opening the Agent tab, refreshing, or reopening
+the browser prefers the latest non-empty Agent session (`savedAgent` → `last_agent_session` →
+global latest; empty sessions are not the default), and only creates a new draft when no saved
+conversation exists. Opening an existing session restores the last saved context occupancy, cache
+hit rate, and turn/session token values instead of re-estimating from the current history. The Chat / Agent sidebar can be collapsed and resized by dragging its right edge; the
 state is stored in browser localStorage. The active tab and most recent session are also stored in
 localStorage and restored through the URL hash (for example `#agent`), so refresh/back does not fall
 back to the training tab. External `http(s)` links in model output open in a new tab; relative paths

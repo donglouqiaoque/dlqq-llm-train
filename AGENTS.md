@@ -191,7 +191,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/openai/test` | 只检测当前选中的 API（草稿也可）；已保存配置同时更新状态并返回模型/思考能力 |
 | POST | `/api/openai/model` | 保存单个模型的手工能力覆盖（上下文、输出、工具、输入类型、思考档位） |
 | GET | `/api/sessions` | 会话列表；`?id=` 返回单个会话；`?id=&history_page=1&history_turns=5&history_before=<n>` 只返回最近 5 个用户轮次及 `history_total` / `history_start` / `history_has_more` / 用户轮次 `history_outline`（也兼容旧的 `history_limit=<消息条数>`）；`?kind=chat\|agent&workspace=` 过滤；Agent 会话带 `running` 表示后端仍有轮次在后台执行 |
-| POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区、排队消息 `queue`）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选，`mcp_available_tools` 保存上次看到的完整工具目录用于判断新增/移除；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
+| POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区、排队消息 `queue`）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选，`mcp_available_tools` 保存上次看到的完整工具目录用于判断新增/移除；`tool_snapshot` 是后端专用工具声明快照，普通保存不能覆盖；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
 | POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/dsh_imports/<会话>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
 | POST | `/api/sessions/delete` | 永久删除会话；请求体必须带 `confirm_workspace` 和 `confirm_name`，分别与会话所属工作区名称、会话标题完全一致才执行；同时清理该会话的附件、DSH 导入媒体和 checkpoint |
 | POST | `/api/sessions/rename` | 会话改名 |
@@ -203,7 +203,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
-| GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选） |
+| GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照”标签；压缩摘要也通过 `inject.items`（`kind=compaction`）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts`；当前轮次仍接受插话时返回 `accepted=true, placement=steering`，否则 `accepted=false, placement=queue`，由前端转为排队 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束。浏览器关闭 SSE 不等于停止 |
@@ -330,15 +330,24 @@ SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；�
 新增工具默认勾选。每次请求把实际工具目录与 `tool_catalog_snapshot` 比较，变化时注入一条
 “The available tool catalog changed” 上下文（新增/移除/当前工具），参考 DSH 的 tool
 addition/removal 记录。已发出的非幂等工具不会自动重放。
+模型侧 MCP 工具名统一为 `mcp__<serverName>__<rawName>`：按 DeepSeek function-name 规则
+规范化，超长/含非法字符时追加稳定哈希；MCP `tools/call` 仍使用原始工具名。`/api/agent/tools`
+同时返回原始 `name` 和模型侧 `public_name`，Agent 多选界面显示 `public_name`、保存原始勾选名。
+当前 WebUI 用 Chat Completions，没有 DeepSeek Messages 的 `defer_loading` / `tool_addition`
+协议；为降低工具变化导致的 prompt cache 失效，会话 JSON 保存后端专用的 `tool_snapshot`
+（selection / tools / routes）：MCP 重连、重排或暂时不可用时，只要用户勾选和工具定义没变，
+就复用完全相同的 `tools` 数组；新增工具尽量追加到旧声明末尾；删除工具或同名 schema 变化才
+重建声明，并接受这一次缓存损失。`GET /api/sessions?id=` 不把完整 `tool_snapshot` 回传浏览器。
 Agent 允许 `tool_use` 为 `native` 或 `unknown` 的 API 模型，只隐藏明确 `none` 的模型；
 MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers` 保存启用服务器 id 列表，
 `mcp_tools` 按服务器保存工具勾选；前端浮层可同时启用 A、关闭 B，并用「工具来源」下拉
 选择当前编辑哪台服务器的工具。发送时把启用服务器列表和合并后的工具名发给 `/api/agent/chat`，
 后端从各服务器拉取工具并在调用时按工具名路由回对应服务器；多台服务器工具重名时保留
 先启用的那台。总开关关闭或某台服务器关闭时，其工具不发送、不执行，MCP 进程仍保持常驻；
-开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。切换服务器/工具后立即保存；
-即使会话还没有消息，修改 MCP 设置时也会保存一个空会话（标题“新会话”）用于刷新后恢复；
-新建会话不会在按【＋】时保存空壳，发送第一条消息后才落盘。首轮消息的模型历史落盘时
+开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。切换服务器/工具后，只有已经
+发送过用户消息的会话才立即保存；只修改 MCP/模型等设置、还没有实际用户消息的空草稿不落盘，
+也不会出现在会话列表里。新建会话不会在按【＋】时保存空壳，发送第一条用户消息后才落盘；
+仅修改 MCP 设置后直接刷新会丢弃未保存草稿，不生成空会话。首轮消息的模型历史落盘时
 会一并写入 `workspace_id` 和标题，避免前端保存失败时 session 文件没有归属、刷新后
 不出现在任何工作区。
 首次进入 Agent 时先建立草稿会话，并按已加载的 MCP 配置同步总开关和工具数量；
@@ -373,16 +382,18 @@ checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下
 不再使用固定 8 轮上限，用户可随时停止；
 每轮使用 SSE，最终回答逐 token 推给前端；顶部显示运行状态和用时，当前步骤状态
 （如“正在调用 …”“… 已完成，继续生成…”）紧跟“运行中 · N 秒”后面；完成/停止/失败后清空，
-输入区不再单独显示“完成”状态。默认折叠上下文注入/思考/工具调用历史，但系统提示词、工具定义、
-工具变更、压缩摘要和插话的标题/气泡始终显示；回答和会导致会话中断的报错始终显示；点击顶部展开历史，
-单条参数/结果再自行展开。
+输入区不再单独显示“完成”状态。**时间线折叠规则：折叠轮次时只保留用户消息（含插话）、回答
+和导致会话中断的报错；系统提示词、工具定义、工具变更、上下文注入、思考、工具调用和压缩摘要
+等其它所有内容都必须可折叠/隐藏，展开轮次后再按需展开。** 点击顶部展开历史，单条参数/结果
+再自行展开。
 上下文注入、思考、工具调用/结果和回答分段写入会话 `history` 条目的 UI-only `steps` 字段，
 刷新或重开会话时由前端重建；发送模型前 `_strip_ui_messages` 会剥离 `steps`，模型上下文仍只
 使用 `model_history`，不做任何改变。
 只有本轮真正追加了 `AGENTS.md` / runtime-context / 时钟快照 / 工具目录变化，或首次请求需要展示
 `system` 系统提示词和 `tools` 工具定义时，才发送 `inject` 事件并在时间线显示「上下文注入」行：
 首次请求显示系统提示词、工具定义和 baseline，后续只在内容变化/时钟刷新/工具新增或移除时显示新快照；
-系统提示词和工具定义用内容哈希去重，不会每轮重复。注入按当前 Agent 会话隔离，哪个会话发起请求
+系统提示词和工具定义用内容哈希去重，不会每轮重复；所有注入卡片（含系统提示词、工具定义）
+默认折叠，展开轮次后再按需展开。注入按当前 Agent 会话隔离，哪个会话发起请求
 就注入哪个会话；压缩摘要则把完整摘要注入当前会话并显示为默认折叠的「上下文压缩」卡片，手动和
 自动压缩都会显示；没有摘要时显示已裁剪说明。插话发送后前端立即显示右侧插话气泡，后端在步骤边界
 注入后通过 SSE `steer` 将其标记为已注入。
@@ -420,15 +431,20 @@ checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下
 工作区根到该文件之间的嵌套 `AGENTS.md` / `CLAUDE.md`。时钟快照按 step 检查，每 10 分钟最多
 追加一次（工具续跑步骤也可以追加）。上下文快照采用 DSH 的 append-only 语义：旧快照保留在
 历史前缀中，新快照正文声明“取代旧版本”，不删除或重写已有消息；否则每次替换都会让 prompt
-cache 从被删除位置之后全部失效。工具定义按名称稳定排序；OpenAI 兼容工具轮次不追加重复工具
+cache 从被删除位置之后全部失效。工具定义初始按名称稳定排序，新增工具尽量追加到尾部；
+OpenAI 兼容工具轮次不追加重复工具
 结果的 user 消息，只有本地 Ollama/Qwen 保留该续跑提示。会话 JSON 记录 `context_snapshot`、
 `instruction_snapshot` 和 `instruction_paths`，前端保存会话时不能覆盖这些字段。
-system prompt 包含按名称稳定排序的工具指导。
+system prompt 只说明“运行在鸫楼桥鹊 AI Agent 上的模型”身份和通用工具使用约束，
+不包含工具目录/工具定义，工具增删不会改变系统提示词。
 Agent 调用 MCP 工具时以**会话所属工作区**的绝对路径优先，而不是页面临时选择。
 工作区路径选择通过 `/api/workspaces/pick` 调用本机原生目录窗口。会话支持改名、删除和
 移动工作区（`/api/sessions/move`）；删除是不可恢复操作，前端弹窗要求输入工作区和会话名称，
 后端 `/api/sessions/delete` 再次校验；移动后每次 MCP 调用仍读取会话当前 `workspace_id`；
-每轮结束自动保存；恢复时恢复历史、模型、MCP、工具和思考选择。Chat / Agent 侧边栏支持收起，
+每轮结束自动保存；恢复时恢复历史、模型、MCP、工具和思考选择。打开 Agent 页、刷新或重新打开
+浏览器时优先恢复最后一个非空 Agent 会话（`savedAgent` → `last_agent_session` → 全局最新，空
+会话不作为默认），只有确实没有已保存会话时才建立新草稿。打开已有会话直接恢复最后一次保存的
+上下文占用、缓存命中率和本轮/会话 token，不再用当前历史重新估算。Chat / Agent 侧边栏支持收起，
 并可拖动右边缘调整宽度，状态保存在浏览器 localStorage。当前页签和最近会话也保存在
 localStorage，并通过 URL hash（如 `#agent`）恢复，刷新/返回后不会掉回训练页。模型输出里的
 外部 `http(s)` 链接在新标签页打开；相对路径、`file://` 等地址只提示无法跳转，不破坏当前页面。

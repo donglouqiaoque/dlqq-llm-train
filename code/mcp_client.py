@@ -11,10 +11,12 @@ STDIO 使用一行一个 JSON；HTTP 使用 JSON-RPC POST，并保留 Mcp-Sessio
 import json
 import os
 import queue
+import re
 import shlex
 import subprocess
 import threading
 import time
+import hashlib
 from collections import deque
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -362,8 +364,31 @@ def client_for(config, timeout=20):
     return client
 
 
-def openai_tools(tools):
-    """MCP tools -> OpenAI function tools。"""
+# DeepSeek function-name 约束：最多 64 字符，只允许 [A-Za-z0-9_-]。
+# DSH 用 mcp__<serverName>__<rawName> 作为稳定的模型侧工具名：MCP 服务器
+# 重连/重新 list 工具时，同名工具身份不变，Agent 才能按名称比较增删。
+MCP_PUBLIC_NAME_MAX = 64
+_MCP_INVALID_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def public_tool_name(server_name, raw_name):
+    """生成稳定的 MCP 模型侧工具名，规则与 DSH 的 publicToolName 对齐。"""
+    server_name = str(server_name or "")
+    raw_name = str(raw_name or "")
+    joined = "mcp__" + server_name + "__" + raw_name
+    normalized = _MCP_INVALID_NAME_CHARS.sub("_", joined)
+    if normalized == joined and len(normalized) <= MCP_PUBLIC_NAME_MAX:
+        return normalized
+    digest = hashlib.sha256(
+        (server_name + "\0" + raw_name).encode("utf-8")).hexdigest()[:12]
+    return normalized[:MCP_PUBLIC_NAME_MAX - 13] + "_" + digest
+
+
+def openai_tools(tools, name_fn=None):
+    """MCP tools -> OpenAI function tools。
+
+    name_fn 用来把原始工具名投影成模型侧稳定名；不传时保持旧行为。
+    """
     out = []
     for tool in tools or []:
         if not isinstance(tool, dict):
@@ -371,13 +396,14 @@ def openai_tools(tools):
         name = str(tool.get("name") or "").strip()
         if not name:
             continue
+        public_name = str(name_fn(name)) if name_fn else name
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict):
             schema = {"type": "object", "properties": {}}
         out.append({
             "type": "function",
             "function": {
-                "name": name,
+                "name": public_name,
                 "description": str(tool.get("description") or "")[:2000],
                 "parameters": schema,
             },
