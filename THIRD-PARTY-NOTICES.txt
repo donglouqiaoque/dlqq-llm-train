@@ -56,26 +56,26 @@ pip 26.2.2           MIT         .runtime/python/Lib/site-packages/pip-26.2.2.di
 
 Web frontend
 ------------
-xterm.js 5.3.0       MIT         web/vendor/xterm/LICENSE
+xterm.js 5.3.0       MIT         web/libs/xterm/LICENSE
   Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
   Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
   Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
 
-marked 18.2.1        MIT         web/vendor/marked/LICENSE
+marked 18.2.1        MIT         web/libs/marked/LICENSE
   Marked: Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/);
           Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)
   The bundled marked LICENSE also contains the BSD-3-Clause Markdown notice
   for Copyright © 2004, John Gruber (http://daringfireball.net/).
 
-DOMPurify 3.4.18     Apache-2.0  web/vendor/dompurify/LICENSE
+DOMPurify 3.4.18     Apache-2.0  web/libs/dompurify/LICENSE
   Copyright (c) Cure53 and other contributors.
   DOMPurify is offered under Apache-2.0 or MPL-2.0; this project uses the
   Apache-2.0 option and bundles the Apache-2.0 license text.
 
-KaTeX 0.19.1         MIT         web/vendor/katex/LICENSE
+KaTeX 0.19.1         MIT         web/libs/katex/LICENSE
   Copyright (c) 2013-2020 Khan Academy and other contributors
 
-KaTeX fonts          OFL-1.1     web/vendor/katex/fonts/OFL.txt
+KaTeX fonts          OFL-1.1     web/libs/katex/fonts/OFL.txt
 
 Note: KaTeX's JavaScript and CSS are MIT; its bundled font files are
 separately licensed under the SIL Open Font License 1.1. The font files
@@ -88,7 +88,7 @@ are distributed unchanged. The KaTeX fonts are:
   KaTeX_Size2, KaTeX_Size3, KaTeX_Size4, and KaTeX_Typewriter.
 
 The full OFL text (including these notices) is in
-web/vendor/katex/fonts/OFL.txt. marked and DOMPurify are used only in the
+web/libs/katex/fonts/OFL.txt. marked and DOMPurify are used only in the
 browser.
 
 Note: the license files under .runtime/python/licenses/ are supplied by the

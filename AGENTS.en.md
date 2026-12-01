@@ -16,7 +16,7 @@
 
 1. **Fixed stack**: Python 3.11+ / PyTorch 2.x / transformers. The backend may use `torch`, `numpy`
    and `transformers`; everything else is stdlib. The frontend may use these local libraries under
-   `web/vendor/`: `xterm.js` (MIT), `marked` (MIT), `DOMPurify` (Apache-2.0 / MPL-2.0), and
+   `web/libs/`: `xterm.js` (MIT), `marked` (MIT), `DOMPurify` (Apache-2.0 / MPL-2.0), and
    `KaTeX` (MIT code, OFL-1.1 fonts). **No other frontend frameworks and no CDN** (must work offline).
 2. **Use only the algorithm/framework — never any existing model weights**: this is a character-level
    model; the vocabulary is built by `code/train.py` itself. The network uses
@@ -57,9 +57,12 @@
    `.sha256` signatures; corpora are backed up in `dlqq-llm-dataset`.
 10. **README / AGENTS must not describe local scratch folders in detail**: the rules are not
     expanded here; see the note at the top.
-11. **Look before you create**: before adding any file or directory, list the current directory
-    first (confirm the path, the naming and whether it already exists); never invent a path or
-    create a folder blindly.
+11. **Look before you create/move**: before adding any file or directory, list the current
+    directory first (confirm the path, the naming and whether it already exists); never invent a
+    path or create a folder blindly. **Before moving any file, list the complete target path
+    structure and follow the directories, names, and levels the user has already created; when the
+    user has created a target structure, never rename it, change its levels, or replace it with
+    your own layout.**
 12. **Answer the question, don't act**: when the user is only asking, confirming, consulting or
     discussing something, **answer only** — do not change code, files or system settings, do not
     run scripts or commands, do not start processes, and do not run tests. State the conclusion
@@ -99,7 +102,7 @@
     "git add / commit / push was not run", "the user will commit", verification or test results,
     or tool-execution details; describe only the actual code, config and documentation changes.
 22. **Third-party versions and license notices must follow the actual files**: when changing
-    `.runtime/python`, `web/vendor/`, `THIRD-PARTY-NOTICES.txt`, or any bundled third-party
+    `.runtime/python`, `web/libs/`, `THIRD-PARTY-NOTICES.txt`, or any bundled third-party
     component version, verify and update the version, license identifier (for example MIT /
     Apache-2.0 / MPL-2.0 / OFL-1.1 / PSF-2.0), local license-file path, and copyright notice,
     and keep the `web/index.html` Credits table plus the related README / AGENTS statements in
@@ -126,8 +129,17 @@ Everything except the .runtime\ launcher and bundled interpreter lives under cod
   logo.ico              shortcut icon
   python/               project Python: stdlib + ensurepip (build output, not in git)
 code/                   all Python
-  webui.py              local web service: static files + JSON API + SSE + child processes
- dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
+  webui.py              local web service entry: sets module path and calls main
+  web/                  WebUI implementation modules
+    webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
+    webui_server.py     HTTP Handler / LANHandler and all API/SSE routes
+    webui_state.py      shared paths, locks, runtime state, and SSE Hub
+    webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
+    webui_mcp.py        MCP config, status, reconnect, and health monitoring
+    webui_agent.py      model config, context estimation, usage, compaction, injection
+    webui_dsh.py        DSH v4 session ZIP import
+    webui_runtime.py    child processes, training logs, environment probing
+  dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
   train.py              training (data pipeline + model + loop + sampling)
   chat.py               chat core: ChatSession (load / reply_stream / set_params)
@@ -140,9 +152,24 @@ code/                   all Python
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
-  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits
+  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits;
+                        HTML structure only; styles and scripts are external files
+  assert/               our own frontend assets
+    css/
+      app.css           main stylesheet
+      markdown.css      chat Markdown styles (ours)
+    js/
+      markdown.js       Markdown/LaTeX renderer wrapper (ours; depends on libs)
+      core.js           base utilities, global state, tabs, and training terminal
+      sessions.js       session/workspace open, save, delete, move, attachments
+      composer.js       composer controls, popovers, MCP panel, and config forms
+      models.js         model capability config, context labels, tool render helpers
+      agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
+      agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
+      settings.js       chat backend, environment/config/signature pages, training binding
+      main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page (served by LANHandler)
-  vendor/               local third-party assets: xterm.js / marked / DOMPurify / KaTeX
+  libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties/             four training configs (open-sourced, comments written for outsiders)
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
@@ -199,7 +226,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
   it on every `/api/*` call. The LAN port has no token but only serves the chat page,
   `/api/models` and `POST /api/chat`.
 
-## 4. WebUI API contract (changing it requires updating `web/index.html` too)
+## 4. WebUI API contract (changing it requires updating `web/assert/js/*.js`; update `web/index.html` when markup changes)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -252,8 +279,8 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
   Successful embeddings become `server-embedding` and are summarized in the Vectors tab.
 - SSE frames are `data: <json>\n\n`; one thread per connection, so new long-lived endpoints
   must consider the thread budget.
-- **LAN port** (`LANHandler`) only allows `GET /`, `/chat.html`, `/logo.ico`, `/vendor/*`,
-  `/api/models`, `/api/chat/configs` and `POST /api/chat`; everything else returns 403.
+- **LAN port** (`LANHandler`) only allows `GET /`, `/chat.html`, `/logo.ico`, `/libs/*`,
+  `/assert/*`, `/api/models`, `/api/chat/configs` and `POST /api/chat`; everything else returns 403.
   `POST /api/chat` only accepts a `config` that appears in the config list. Changing LAN endpoints
   means updating `web/chat.html` too.
 

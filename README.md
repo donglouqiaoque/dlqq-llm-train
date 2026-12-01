@@ -646,7 +646,16 @@ chat_max_new=200
   logo.ico              快捷方式图标
   python\               项目 Python：标准库 + ensurepip（训练依赖由环境页安装）
 code\                   所有 Python
-  webui.py              本地 Web 服务：静态页 + JSON API + SSE + 子进程管理
+  webui.py              本地 Web 服务入口：设置模块路径并调用 main
+  web\                  WebUI 实现模块
+    webui_main.py       端口绑定、HTTP 服务、局域网页和退出清理
+    webui_server.py     HTTP Handler / LANHandler 与全部 API/SSE 路由
+    webui_state.py      共享路径、锁、运行时状态和 SSE Hub
+    webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
+    webui_mcp.py        MCP 配置、状态、重连和健康监控
+    webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
+    webui_dsh.py        DSH v4 会话 ZIP 导入
+    webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
   env_install.py        用项目 Python 安装训练 / 对话依赖
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
@@ -660,9 +669,24 @@ code\                   所有 Python
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（只依赖标准库）
 web\                    前端页面（由 webui.py 托管）
-  index.html            十个标签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢
+  index.html            十个标签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢；
+                        只保留 HTML 结构，样式和脚本全部外置
+  assert\
+    css\
+      app.css           主样式
+      markdown.css      聊天消息 Markdown 样式（自有）
+    js\
+      markdown.js       Markdown/LaTeX 渲染封装（自有，使用 libs 里的库）
+      core.js           基础工具、全局状态、标签页和训练终端
+      sessions.js       会话/工作区打开、保存、删除、移动和附件
+      composer.js       输入区控件、浮层、MCP 面板和配置表单
+      models.js         模型能力配置、上下文标签和工具渲染辅助
+      agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
+      agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
+      settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页
-  vendor\               本地第三方前端资源：xterm.js / marked / DOMPurify / KaTeX
+  libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties\             四个训练配置
 res\                    语料目录（不进版本库）
 model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\ + .sha256）

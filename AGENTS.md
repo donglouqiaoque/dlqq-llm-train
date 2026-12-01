@@ -16,7 +16,7 @@
 
 1. **技术栈固定**：Python 3.11+ / PyTorch 2.x / transformers。后端允许 `torch`、`numpy`、
    `transformers` 三个第三方库，其余一律标准库；前端以原生 HTML/CSS/JS 为主，
-   **前端允许的本地第三方库**：`web/vendor/` 中的 `xterm.js`（MIT）、`marked`（MIT）、
+   **前端允许的本地第三方库**：`web/libs/` 中的 `xterm.js`（MIT）、`marked`（MIT）、
    `DOMPurify`（Apache-2.0 / MPL-2.0）和 `KaTeX`（代码 MIT，字体 OFL-1.1）；
    **不引其他框架、不引 CDN**（断网也要能用）。
 2. **只使用算法和框架，禁止任何已有模型权重**：字符级模型，词表由 `code/train.py` 自己统计；
@@ -49,8 +49,10 @@
 9. **权重与语料不进版本库**：`model/*`、`res/*` 均被忽略；权重发布在 `dlqq-llm-model`
    （`model\<名字>\` 标准 HF 目录与权重文件同名 `.sha256` 成对），语料备份在 `dlqq-llm-dataset`。
 10. **README / AGENTS 不写本机临时目录的细节**：具体约定不在本文展开，只看文首说明。
-11. **先看目录再创建**：新建任何文件或目录之前，先列一下当前目录（确认路径、命名、
-    是否已存在），禁止凭空拼路径、造目录。
+11. **先看目录再创建/移动**：新建任何文件或目录之前，先列一下当前目录（确认路径、命名、
+    是否已存在），禁止凭空拼路径、造目录。**移动文件之前也必须先列出目标路径的完整结构，
+    严格按用户已经建好的目录、命名和层级执行；用户已经创建目标结构时，禁止自行改名、改层级
+    或替换成自己的方案。**
 12. **先回答问题，别动手**：用户只是提问、确认、咨询或讨论时，**只回答**——不改代码、不改文件、
     不执行脚本或命令、不启动进程、不改系统设置、不跑测试。先用现有信息把结论说清楚；只有用户
     明确要求「改」「修」「执行」时才动手。拿不准是不是「只是问问」时，按「只是问问」处理。
@@ -80,7 +82,7 @@
 21. **git 提交信息只写本次改动本身**：不得加入“未执行 git add / commit / push”
     “提交信息由用户提交”、验证或测试结论、工具执行过程等与改动无关的说明文字；
     提交信息只描述代码、配置和文档的实际变化。
-22. **第三方版本与许可证声明必须跟着实际文件走**：修改 `.runtime/python`、`web/vendor/`、
+22. **第三方版本与许可证声明必须跟着实际文件走**：修改 `.runtime/python`、`web/libs/`、
     `THIRD-PARTY-NOTICES.txt` 或任何随包第三方组件的版本时，必须同时核对并更新版本号、
     许可证标识（如 MIT / Apache-2.0 / MPL-2.0 / OFL-1.1 / PSF-2.0）、本地许可证文件路径和
     版权声明，并同步 `web/index.html` 的「版权鸣谢」表与 README / AGENTS 中的相关说明。
@@ -103,7 +105,16 @@
   logo.ico              快捷方式图标
   python/               项目 Python：标准库 + ensurepip（构建产物，不进版本库）
 code/                   所有 Python
-  webui.py              本地 Web 服务：静态页 + JSON API + SSE + 子进程管理
+  webui.py              本地 Web 服务入口：设置模块路径并调用 main
+  web/                  WebUI 实现模块
+    webui_main.py       端口绑定、HTTP 服务、局域网页、退出清理
+    webui_server.py     HTTP Handler / LANHandler 与全部 API/SSE 路由
+    webui_state.py      共享路径、锁、运行时状态和 SSE Hub
+    webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
+    webui_mcp.py        MCP 配置、状态、重连和健康监控
+    webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
+    webui_dsh.py        DSH v4 会话 ZIP 导入
+    webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
@@ -117,9 +128,24 @@ code/                   所有 Python
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十个页签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢
+  index.html            十个页签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢；
+                        只保留 HTML 结构，样式和脚本全部外置
+  assert/               自有前端资源
+    css/
+      app.css           主样式
+      markdown.css      聊天 Markdown 样式（自有）
+    js/
+      markdown.js       Markdown/LaTeX 渲染封装（自有，依赖 libs 中的库）
+      core.js           基础工具、全局状态、标签页和训练终端
+      sessions.js       会话/工作区打开、保存、删除、移动和附件
+      composer.js       输入区控件、浮层、MCP 面板和配置表单
+      models.js         模型能力配置、上下文标签和工具渲染辅助
+      agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
+      agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
+      settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页（LANHandler 托管）
-  vendor/               本地第三方前端资源：xterm.js / marked / DOMPurify / KaTeX
+  libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties/             四个训练配置（要开源，注释写给外人看）
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
@@ -170,7 +196,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 - **安全**：控制台只绑 `127.0.0.1`，每次启动生成一次性 token，`/api/*` 全部校验；
   局域网端口不校验 token，但只放行对话页 + `/api/models` + `POST /api/chat`。
 
-## 四、WebUI 接口约定（改接口必须同步 `web/index.html`）
+## 四、WebUI 接口约定（改接口必须同步 `web/assert/js/*.js`，涉及结构时再改 `web/index.html`）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -223,7 +249,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
   embedding 成功时转成 `server-embedding`，在「向量」子页显示摘要。
 - SSE 用 `data: <json>\n\n`，一条连接一个线程；新增长连接接口要考虑线程上限。
 - **局域网端口**（`LANHandler`）只放行 `GET /`、`/chat.html`、`/logo.ico`、
-  `/vendor/*`、`/api/models`、`/api/chat/configs` 与 `POST /api/chat`，其余路径一律 403；
+  `/libs/*`、`/assert/*`、`/api/models`、`/api/chat/configs` 与 `POST /api/chat`，其余路径一律 403；
   `POST /api/chat` 的 `config` 必须是配置清单里的名字。改局域网接口时同步 `web/chat.html`。
 
 ## 五、配置文件（properties）约定

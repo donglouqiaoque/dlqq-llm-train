@@ -722,7 +722,16 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
   logo.ico              shortcut icon
   python\               project Python: stdlib + ensurepip (training deps installed from Environment tab)
 code\                   all Python
-  webui.py              local web service: static files + JSON API + SSE + child processes
+  webui.py              local web service entry: sets module path and calls main
+  web\                  WebUI implementation modules
+    webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
+    webui_server.py     HTTP Handler / LANHandler and all API/SSE routes
+    webui_state.py      shared paths, locks, runtime state, and SSE Hub
+    webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
+    webui_mcp.py        MCP config, status, reconnect, and health monitoring
+    webui_agent.py      model config, context estimation, usage, compaction, injection
+    webui_dsh.py        DSH v4 session ZIP import
+    webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
   train.py              training (data pipeline + model + loop + sampling)
@@ -736,9 +745,24 @@ code\                   all Python
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (stdlib only)
 web\                    frontend served by webui.py
-  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits
+  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits;
+                        HTML structure only; styles and scripts are external files
+  assert\
+    css\
+      app.css           main stylesheet
+      markdown.css      chat Markdown styles (ours)
+    js\
+      markdown.js       Markdown/LaTeX renderer wrapper (ours; uses libraries under libs)
+      core.js           base utilities, global state, tabs, and training terminal
+      sessions.js       session/workspace open, save, delete, move, attachments
+      composer.js       composer controls, popovers, MCP panel, and config forms
+      models.js         model capability config, context labels, tool render helpers
+      agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
+      agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
+      settings.js       chat backend, environment/config/signature pages, training binding
+      main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page
-  vendor\               local third-party assets: xterm.js / marked / DOMPurify / KaTeX
+  libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties\             four training configs
 res\                    corpora (not in git)
 model\                  training output (model\<name>\ standard HF directory + checkpoint-<step>\ + .sha256)
