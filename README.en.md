@@ -118,9 +118,10 @@ runs the WebUI. The WebUI itself imports only the standard library and never imp
 UI stays usable during installation.
 
 `make_python_env` only writes the CPython and `ensurepip` license texts to
-`.runtime\python\licenses\`. torch, numpy and transformers are installed by the user into the project
-Python and are not part of the distributed package, so their licenses are not collected. Files
-outside the Python environment are maintained manually; make does not create or overwrite them.
+`.runtime\python\licenses\`; it also installs `bleak` for the built-in MCP BLE backend into the new
+runtime. torch, numpy and transformers are installed by the user into the project Python and are not
+part of the distributed package, so their licenses are not collected. Files outside the Python
+environment are maintained manually; make does not create or overwrite them.
 
 ### Rebuilding the project Python
 
@@ -130,12 +131,16 @@ If the runtime is missing or broken, double-click:
 .runtime\make_python_env.bat
 ```
 
-Enter a full CPython installation directory (the one containing `python.exe`). The script copies only:
+Enter a full CPython installation directory (the one containing `python.exe`). The script copies:
 
 - the interpreter;
 - the standard library;
 - `ensurepip` (used by the Environment tab to bootstrap pip);
 - the Windows runtime DLLs.
+
+It then installs `bleak`, the BLE dependency of the built-in MCP server, through `ensurepip` + pip
+(on Windows together with `winrt-runtime` / `winrt-Windows.*`). A failed install aborts the build so
+it cannot produce a runtime whose BLE backend is unusable.
 
 For automation, add:
 
@@ -145,7 +150,8 @@ make_python_env.bat <python-dir> autoyes nopause
 
 `autoyes` confirms overwrite automatically; `nopause` skips the final key prompt.
 
-It **does not copy** `site-packages`, torch, numpy, transformers, tkinter or Tcl/Tk.
+It **does not copy** torch, numpy, transformers or other user `site-packages`, tkinter or Tcl/Tk.
+`bleak` is installed separately by make and is not a training dependency.
 
 Training dependencies are lost after a rebuild; reinstall them from the Environment tab.
 `make_python_env` only builds the minimal WebUI runtime, not the training environment.
@@ -720,7 +726,7 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
   make_python_env.bat   rebuilds .runtime\python; prompts for a system Python path
   make_python_env.py
   logo.ico              shortcut icon
-  python\               project Python: stdlib + ensurepip (training deps installed from Environment tab)
+  python\               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (training deps installed from Environment tab)
 code\                   all Python
   webui.py              local web service entry: sets module path and calls main
   web\                  WebUI implementation modules
@@ -914,8 +920,12 @@ HTTP example:
 http://127.0.0.1:<port>/mcp
 ```
 
-Definitions are stored in `.cache\mcp_servers.json`. After saving, press **Connect and list tools**
-to verify the connection and inspect tool names. The WebUI also detects saved MCP servers at
+Definitions are stored in `.cache\mcp_servers.json`. Even before that file exists, the first start
+includes a built-in `dlqq-mcp` server: STDIO transport, command `.runtime\java\bin\java.exe`, args
+`-Dfile.encoding=UTF-8 -jar <project>\.runtime\dlqq_mcp_server.jar`, and working directory
+`<project>\.runtime\default_workspace`; it can be viewed or edited in the MCP tab like any other
+server. After saving, press **Connect and list tools** to verify the connection and inspect tool
+names. The WebUI also detects saved MCP servers at
 startup and stores the result in `.cache\mcp_status.json`; **Detect all** in the MCP tab re-runs it.
 Configured STDIO MCP processes start with the WebUI and stay resident instead of exiting after each
 conversation; a config change restarts that process, and WebUI exit closes them all.
@@ -924,9 +934,10 @@ WebUI reconnects in the background immediately instead of waiting for the next t
 use a 500 ms → 30 s exponential backoff but never stop permanently. A successful reconnect
 immediately re-fetches the tool list; the MCP tab and Agent tool list refresh together, and a
 running server's `notifications/tools/list_changed` also triggers an immediate refresh. New tools
-are selected by default, and removed tools are dropped from the selection. When the tool catalog
-changes, the next request receives a context block listing added/removed/current tools.
-Non-idempotent tool calls that were already dispatched are never replayed automatically.
+are selected by default, and removed tools are dropped from the selection. While an Agent turn is
+running, a tool-catalog change is injected before the next model step and the `tools` declaration for
+that step is updated immediately; it never waits for the next user turn. Non-idempotent tool calls
+that were already dispatched are never replayed automatically.
 
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
 saved MCP servers. Model and thinking level are combined into one composer button. MCP occupies a
@@ -961,8 +972,9 @@ change, the session stores a tool-declaration snapshot: MCP reconnects, tool reo
 temporarily unavailable server reuse the exact same `tools` array while the user's selection and
 the tool definitions are unchanged. New tools are appended to the old declaration prefix when
 possible; removal or a same-name schema change rebuilds the declarations, and that one cache loss
-is unavoidable. Tool-catalog changes still inject an addition/removal/current-tools context so the
-model knows the live catalog has changed.
+is unavoidable. While a turn is running, a detected catalog change appends the
+added/removed/current-tools context immediately and updates that step's declarations instead of
+deferring the update to the next turn.
 
 The Agent sidebar's **Import** button imports a **DSH v4 session ZIP** exported by the current
 DeepSeek Harness (validated against its latest format; older or other formats are rejected). The

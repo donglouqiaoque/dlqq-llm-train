@@ -127,7 +127,7 @@ Everything except the .runtime\ launcher and bundled interpreter lives under cod
   make_python_env.bat   rebuilds .runtime\python; prompts for a system Python path
   make_python_env.py
   logo.ico              shortcut icon
-  python/               project Python: stdlib + ensurepip (build output, not in git)
+  python/               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (build output, not in git)
 code/                   all Python
   webui.py              local web service entry: sets module path and calls main
   web/                  WebUI implementation modules
@@ -187,7 +187,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 
 ```
 .runtime\start.bat
-  └─ .runtime\python\python.exe code\webui.py    ← foreground; stdlib + ensurepip, never imports torch
+  └─ .runtime\python\python.exe code\webui.py    ← foreground; stdlib + ensurepip + bleak, never imports torch
        ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
        ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
        ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
@@ -200,9 +200,9 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 - **Single interpreter**: the WebUI, training, chat, bridge, signature and environment installer all
   use `.runtime\python\python.exe`; `common.resolve_python()` no longer reads `properties\python=`
   and never falls back to PATH. If missing, it tells the user to run `make_python_env.bat`.
-- **Dependency install**: the bundled Python ships only the standard library + `ensurepip`; the
-  Environment tab runs `code\env_install.py` to install training / chat dependencies into the same
-  project Python. Users are not told to install a separate system Python. `torch_type` may be
+- **Dependency install**: the bundled Python ships the standard library + `ensurepip` plus `bleak`
+  for the built-in MCP BLE backend; the Environment tab runs `code\env_install.py` to install training /
+  chat dependencies into the same project Python. Users are not told to install a separate system Python. `torch_type` may be
   The form has three rows: PyTorch / Numpy / transformers. The PyTorch chip-type dropdown lists the
   actually supported hardware backends (CPU / GPU NVIDIA / AMD / Apple / XPU); the driver-version
   input takes a numeric version (CUDA 12.6 / ROCm 6.2), and the Torch library version is separate.
@@ -400,8 +400,11 @@ stop permanently. A successful reconnect immediately re-fetches the tool list an
 `notifications/tools/list_changed` also triggers an immediate tool-list refresh. Removed tools are
 dropped and new tools are selected by default. Each request compares the actual tool catalog with
 `tool_catalog_snapshot` and, when it changes, injects a “The available tool catalog changed”
-context listing added/removed/current tools (modeled on DSH's tool addition/removal records). An
-already dispatched non-idempotent tool call is never replayed automatically.
+context listing added/removed/current tools (modeled on DSH's tool addition/removal records). A
+running Agent turn also re-fetches MCP tool catalogs before every model step; when tools were added
+or removed, it injects the update into the current `messages` and updates that step's `tools`
+declaration immediately instead of deferring it to the next turn. An already dispatched
+non-idempotent tool call is never replayed automatically.
 Model-facing MCP names are `mcp__<serverName>__<rawName>` (normalized to DeepSeek function-name
 rules with a stable hash for long/invalid names); `tools/call` still uses the raw name.
 `/api/agent/tools` returns both the raw `name` and `public_name`; the Agent selector displays
@@ -411,7 +414,9 @@ session JSON stores a backend-only `tool_snapshot` (`selection` / `tools` / `rou
 user selection and tool definitions are unchanged, MCP reconnects, reordering, or a temporarily
 unavailable server reuse exactly the same `tools` array; new tools are appended to the old
 declaration tail when possible; tool removal or a same-name schema change rebuilds declarations
-and accepts that one cache loss. `GET /api/sessions?id=` omits the full `tool_snapshot`.
+and accepts that one cache loss. While a turn is running, a detected catalog change appends the
+added/removed/current-tools context and updates that step's `tools` immediately instead of waiting
+for the next turn. `GET /api/sessions?id=` omits the full `tool_snapshot`.
 Agent accepts API models whose `tool_use` is `native` or `unknown`, hiding only explicit `none`;
 MCP is multi-server: `mcp_enabled` is the session master switch, `mcp_servers` stores the enabled
 server id list, and `mcp_tools` stores each server's tool selection. The composer popover can
@@ -509,8 +514,11 @@ therefore uses DeepSeek's default (enabled) thinking. Merely omitting `reasoning
 mean `off`. After tool results, only local Ollama/Qwen adds an internal continuation user turn so
 a pure tool turn is not rejected with "no user query found in messages"; OpenAI-compatible APIs
 add no extra user message repeating tool results, preserving DSH-style prefix-cache hits. Server
-definitions live in `.cache/mcp_servers.json`; all
-servers are detected at startup and the result is written to `.cache/mcp_status.json`.
+definitions live in `.cache/mcp_servers.json`; startup detects all
+servers and writes `.cache/mcp_status.json`. When that config is missing, the built-in `dlqq-mcp`
+server is added automatically (STDIO; `.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar
+.runtime\dlqq_mcp_server.jar`; cwd `.runtime\default_workspace`) and behaves like a normal editable
+entry in the MCP tab.
 Each `tools/call` carries the session id, agent id, and the **session's owning workspace**
 absolute path in `params._meta` under `dsh/sessionId`, `dsh/agentId`, and `dsh/workspace`; an MCP
 server can isolate session workspaces from that path. `mcp_client.MCPClient.call_tool(name, args, meta=...)`

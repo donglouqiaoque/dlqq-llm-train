@@ -103,7 +103,7 @@
   make_python_env.bat   重建 .runtime\python；可输入系统 Python 路径
   make_python_env.py
   logo.ico              快捷方式图标
-  python/               项目 Python：标准库 + ensurepip（构建产物，不进版本库）
+  python/               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（构建产物，不进版本库）
 code/                   所有 Python
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web/                  WebUI 实现模块
@@ -162,7 +162,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 
 ```
 .runtime\start.bat
-  └─ .runtime\python\python.exe code\webui.py    ← 前台运行；标准库 + ensurepip，不 import torch
+  └─ .runtime\python\python.exe code\webui.py    ← 前台运行；标准库 + ensurepip + bleak，不 import torch
        ├─ 子进程 .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
        ├─ 子进程 .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
        ├─ 子进程 .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
@@ -175,7 +175,8 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 - **解释器统一**：WebUI、训练、对话、桥接服务、签名和环境安装全部使用
   `.runtime\python\python.exe`；`common.resolve_python()` 不再读取 `properties\python=`，
   也不回退 PATH，缺失时直接提示运行 `make_python_env.bat`。
-- **依赖安装**：随包 Python 只带标准库 + `ensurepip`；训练 / 对话依赖由「环境」页调用
+- **依赖安装**：随包 Python 带标准库 + `ensurepip`，并预装内置 MCP BLE 后端所需的
+  `bleak`；训练 / 对话依赖由「环境」页调用
   `code\env_install.py` 安装到同一个项目 Python，不引导用户另装系统 Python。
   安装表单按 PyTorch / Numpy / transformers 三行填写；PyTorch 的芯片类型下拉框来自实际可用的
   硬件后端（CPU / GPU NVIDIA / AMD / Apple / XPU 等），驱动版本输入框填数字版本
@@ -355,7 +356,9 @@ SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；�
 `notifications/tools/list_changed` 也会立即重拉工具列表。Agent 侧会同步新增/移除的工具，
 新增工具默认勾选。每次请求把实际工具目录与 `tool_catalog_snapshot` 比较，变化时注入一条
 “The available tool catalog changed” 上下文（新增/移除/当前工具），参考 DSH 的 tool
-addition/removal 记录。已发出的非幂等工具不会自动重放。
+addition/removal 记录；正在运行的 Agent 轮次还会在每个模型步骤前重新拉取 MCP 工具目录，
+发现新增/移除时立即把更新注入当前 `messages` 并同步本步 `tools` 声明，不等下一轮会话。
+已发出的非幂等工具不会自动重放。
 模型侧 MCP 工具名统一为 `mcp__<serverName>__<rawName>`：按 DeepSeek function-name 规则
 规范化，超长/含非法字符时追加稳定哈希；MCP `tools/call` 仍使用原始工具名。`/api/agent/tools`
 同时返回原始 `name` 和模型侧 `public_name`，Agent 多选界面显示 `public_name`、保存原始勾选名。
@@ -363,7 +366,9 @@ addition/removal 记录。已发出的非幂等工具不会自动重放。
 协议；为降低工具变化导致的 prompt cache 失效，会话 JSON 保存后端专用的 `tool_snapshot`
 （selection / tools / routes）：MCP 重连、重排或暂时不可用时，只要用户勾选和工具定义没变，
 就复用完全相同的 `tools` 数组；新增工具尽量追加到旧声明末尾；删除工具或同名 schema 变化才
-重建声明，并接受这一次缓存损失。`GET /api/sessions?id=` 不把完整 `tool_snapshot` 回传浏览器。
+重建声明，并接受这一次缓存损失。运行中的轮次在步骤边界检测到目录变化时，立即追加
+新增/移除/当前工具上下文并更新该步的 `tools`，不推迟到下一轮。
+`GET /api/sessions?id=` 不把完整 `tool_snapshot` 回传浏览器。
 Agent 允许 `tool_use` 为 `native` 或 `unknown` 的 API 模型，只隐藏明确 `none` 的模型；
 MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers` 保存启用服务器 id 列表，
 `mcp_tools` 按服务器保存工具勾选；前端浮层可同时启用 A、关闭 B，并用「工具来源」下拉
@@ -439,7 +444,9 @@ checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下
 工具结果之后只有本地 Ollama/Qwen 会补一条内部续跑 user 提示，避免纯 tool 轮次被判定成
 “no user query found in messages”；OpenAI 兼容 API 不追加重复工具结果的 user 消息，
 以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/mcp_servers.json`；启动时检测
-全部服务器并写入 `.cache/mcp_status.json`。
+全部服务器并写入 `.cache/mcp_status.json`。配置缺失时仍会自动补上内置 `dlqq-mcp` 服务器
+（STDIO；`.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar .runtime\dlqq_mcp_server.jar`；
+cwd `.runtime\default_workspace`），可在 MCP 页按普通配置修改。
 每次 `tools/call` 会把会话 ID、Agent ID 和**会话所属工作区**的绝对路径写入 MCP
 `params._meta`，键名分别为 `dsh/sessionId`、`dsh/agentId`、`dsh/workspace`；
 服务端可据此按会话隔离工作区。`mcp_client.MCPClient.call_tool(name, args, meta=...)`

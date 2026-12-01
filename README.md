@@ -109,7 +109,7 @@ Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配
 
 依赖会安装到 `.runtime\python\Lib\site-packages`，也就是 WebUI 自己使用的项目 Python。WebUI 进程本身只 import 标准库，不 import torch，因此安装期间界面仍可用。
 
-`make_python_env` 只会在 `.runtime\python\licenses\` 生成 CPython 与 `ensurepip` 的许可证。torch、numpy、transformers 是用户自行安装到项目 Python 的依赖，不属于随包分发内容，不收集其许可证；Python 环境目录之外的声明文件由人工维护，make 脚本不创建、不覆盖。
+`make_python_env` 只会在 `.runtime\python\licenses\` 生成 CPython 与 `ensurepip` 的许可证；同时会把内置 MCP BLE 后端所需的 `bleak` 安装进新运行时。torch、numpy、transformers 是用户自行安装到项目 Python 的依赖，不属于随包分发内容，不收集其许可证；Python 环境目录之外的声明文件由人工维护，make 脚本不创建、不覆盖。
 
 ### 重建项目 Python
 
@@ -126,6 +126,9 @@ Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配
 - `ensurepip`（供「环境」页安装训练依赖）；
 - Windows 运行库。
 
+随后通过 `ensurepip` + pip 安装内置 MCP 的 BLE 依赖 `bleak`（Windows 下连带
+`winrt-runtime` / `winrt-Windows.*`）；安装失败会中止构建，避免生成无法启动 BLE 后端的运行时。
+
 自动化调用可加：
 
 ```text
@@ -134,7 +137,8 @@ make_python_env.bat <Python目录> autoyes nopause
 
 `autoyes` 会自动确认覆盖，`nopause` 不等待按键。
 
-**不会复制** `site-packages`、torch、numpy、transformers，也不会复制 tkinter/Tcl-Tk。
+**不会复制**用户 `site-packages` 里的 torch、numpy、transformers，也不会复制 tkinter/Tcl-Tk；
+`bleak` 由 make 脚本单独安装，不属于训练依赖。
 
 重建后训练依赖会丢失，需要重新到「环境」页安装。`make_python_env` 本身只负责 WebUI 最小运行时，不负责训练环境。
 
@@ -644,7 +648,7 @@ chat_max_new=200
   make_python_env.bat   重建 .runtime\python；可输入系统 Python 路径
   make_python_env.py
   logo.ico              快捷方式图标
-  python\               项目 Python：标准库 + ensurepip（训练依赖由环境页安装）
+  python\               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（训练依赖由环境页安装）
 code\                   所有 Python
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web\                  WebUI 实现模块
@@ -829,7 +833,11 @@ HTTP 示例：
 http://127.0.0.1:<端口>/mcp
 ```
 
-配置保存在 `.cache\mcp_servers.json`。保存后点【连接并获取工具】可以验证连接并查看工具名称。
+配置保存在 `.cache\mcp_servers.json`。即使还没有这个文件，首次启动也会自动带有内置
+`dlqq-mcp` 服务器：STDIO 传输，命令为 `.runtime\java\bin\java.exe`，参数为
+`-Dfile.encoding=UTF-8 -jar <工程>\.runtime\dlqq_mcp_server.jar`，工作目录为
+`<工程>\.runtime\default_workspace`；可在 MCP 页按普通服务器一样查看或修改。
+保存后点【连接并获取工具】可以验证连接并查看工具名称。
 WebUI 启动时也会自动检测已保存的 MCP 服务器，结果保存到 `.cache\mcp_status.json`；
 MCP 页的【检测全部】可手动重新检测。已配置的 STDIO MCP 进程会随 WebUI 启动并常驻，
 不会在每次对话结束时退出；修改对应配置时重启该进程，WebUI 退出时统一销毁。
@@ -837,8 +845,9 @@ MCP 连接带自动恢复：STDIO 进程退出或 HTTP ping 失效后立即在�
 重试按 500ms 起步、最长 30s 指数退避，但不会永久停止。重连成功后立即重新拉取工具列表，
 MCP 页和 Agent 工具列表同步刷新；运行中的 MCP 服务器发出 `notifications/tools/list_changed`
 时也会立即刷新。新增工具默认勾选，移除工具从勾选中清理。
-工具目录发生变化时，下一轮会注入一条“工具新增/移除/当前工具”的上下文；
-已发出的非幂等工具不会自动重放。
+工具目录在 Agent 运行中发生变化时，后端会在下一个模型步骤前立即注入
+“工具新增/移除/当前工具”上下文，并同步当前步骤的 `tools` 声明：新增工具自动启用，
+移除工具不再声明；不会等到下一次用户会话才更新。已发出的非幂等工具不会自动重放。
 
 「Agent」页列出工具能力为“支持”或“未知”的 API 模型，以及已保存的 MCP 服务器。模型和思考等级
 合并到输入框下方的模型按钮；MCP 只占一个按钮，显示 `MCP 开 · 2/3 · 42`（已启用服务器数 /
@@ -863,8 +872,8 @@ MCP 状态，按钮直接显示正确的开关和工具数量，不需要再点�
 没有 DeepSeek Messages 的 `defer_loading` / `tool_addition` 协议；为降低 MCP 工具变化造成的
 prompt cache 失效，会话会保存一份工具声明快照：MCP 重连、工具顺序变化或服务器暂时不可用时，
 只要用户勾选和工具定义没变，就复用完全相同的 `tools` 数组；新增工具尽量追加到旧声明尾部；
-删除工具或同名 schema 变化才重建声明，这一次缓存损失无法避免。工具目录变化仍会注入
-新增/移除/当前工具上下文，供模型知道工具集已变化。
+删除工具或同名 schema 变化才重建声明，这一次缓存损失无法避免。运行中检测到工具目录变化时，
+当前步骤会立即注入新增/移除/当前工具上下文，并同步更新 `tools` 声明，不等下一轮会话。
 
 Agent 侧栏的【导入】按钮支持导入 **DSH v4 导出的会话 ZIP**（按当前 DeepSeek Harness
 最新版格式验证；旧版或其他格式不导入）。导入会保留原始用户消息/图片、AI 文本、

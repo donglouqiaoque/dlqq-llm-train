@@ -18,6 +18,8 @@ res/*
 !.runtime/start.bat
 # 不忽略logo
 !.runtime/logo.*
+# 排除发行目录
+.release
 #-------------------------
 
 #----------排除区----------

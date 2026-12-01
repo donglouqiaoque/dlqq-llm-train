@@ -23,6 +23,34 @@ MCP_MONITOR_STOP = threading.Event()
 MCP_MONITOR_THREAD = None
 MCP_RECONNECTING = set()
 
+# 随包内置的 dlqq-mcp-server：固定 STDIO，使用 .runtime 里的 Java 和 JAR。
+BUILTIN_MCP_ID = "dlqq-mcp-stdio"
+BUILTIN_MCP_NAME = "dlqq-mcp"
+
+
+def builtin_mcp_server():
+    """返回内置 MCP 服务器配置；路径全部从工程根动态生成。"""
+    runtime = os.path.join(ROOT, ".runtime")
+    return {
+        "id": BUILTIN_MCP_ID,
+        "name": BUILTIN_MCP_NAME,
+        "transport": "stdio",
+        "command": os.path.join(runtime, "java", "bin", "java.exe"),
+        "args": "-Dfile.encoding=UTF-8 -jar " +
+                os.path.join(runtime, "dlqq_mcp_server.jar"),
+        "cwd": os.path.join(runtime, "default_workspace"),
+    }
+
+
+def _ensure_builtin_mcp(servers):
+    """内置服务器缺失时补到列表首位；已有同 ID/同名配置不覆盖用户设置。"""
+    for server in servers or []:
+        if (server.get("id") == BUILTIN_MCP_ID or
+                server.get("name") == BUILTIN_MCP_NAME):
+            return list(servers)
+    return [builtin_mcp_server()] + list(servers or [])
+
+
 
 def load_ollama_url():
     try:
@@ -76,7 +104,7 @@ def load_mcp_servers():
         with open(MCP_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return []
+        return _ensure_builtin_mcp([])
     servers = data.get("servers") if isinstance(data, dict) else data
     out = []
     for i, item in enumerate(servers if isinstance(servers, list) else []):
@@ -84,13 +112,14 @@ def load_mcp_servers():
             out.append(_normalize_mcp_server(item, f"mcp-{i + 1}"))
         except ValueError:
             continue
-    return out
+    return _ensure_builtin_mcp(out)
 
 
 def save_mcp_servers(servers):
     clean = []
     for i, item in enumerate(servers if isinstance(servers, list) else []):
         clean.append(_normalize_mcp_server(item, f"mcp-{i + 1}"))
+    clean = _ensure_builtin_mcp(clean)
     with MCP_LOCK:
         ensure_cache_dir()
         with open(MCP_CONFIG_FILE, "w", encoding="utf-8") as f:

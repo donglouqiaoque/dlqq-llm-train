@@ -1250,7 +1250,10 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(selected, list) and selected:
                 selected_names = {str(x) for x in selected}
             current_catalog_names = []
-            if server_entries and selected_names:
+            # 本轮运行期间的 MCP 工具目录基线：下一 step 发现新增/删除时，
+            # 立即把更新注入当前 messages，而不是等下一轮会话。
+            server_tool_names = {}
+            if server_entries:
                 for srv in server_entries:
                     try:
                         client = ensure_mcp_client(srv)
@@ -1260,6 +1263,9 @@ class Handler(BaseHTTPRequestHandler):
                             f"{srv.get('name') or srv.get('id')}: {e}")
                         continue
                     server_clients[srv["id"]] = client
+                    server_tool_names[srv["id"]] = {
+                        str(t.get("name")) for t in all_tools
+                        if isinstance(t, dict) and str(t.get("name") or "").strip()}
                     chosen = [t for t in all_tools
                               if isinstance(t, dict) and t.get("name") in selected_names]
                     valid_chosen = [t for t in chosen
@@ -1746,6 +1752,173 @@ class Handler(BaseHTTPRequestHandler):
                     self._sse("inject", {"items": injection_items})
             except (OSError, TypeError, ValueError):
                 pass
+
+            def refresh_agent_tool_catalog():
+                """运行中刷新 MCP 工具目录，变更时立即注入当前 messages。
+
+                不能等到下一轮会话：工具调用循环里服务器可能刚好新增/删除了
+                工具，下一步模型请求前必须看到新的工具声明和变化上下文。
+                服务器暂时报错时保留旧声明，避免把临时断连误判为删除。
+                """
+                nonlocal tools, allowed_tool_server, allowed_names
+                nonlocal tool_snapshot, tool_catalog_names, current_selection
+                nonlocal selected_names, tools_definition_text, tools_schema_hash
+                if not server_clients:
+                    return False
+                old_tools = list(tools)
+                old_routes = dict(allowed_tool_server)
+                old_by_name = {}
+                for tool in old_tools:
+                    fn = tool.get("function") if isinstance(tool, dict) else None
+                    name = fn.get("name") if isinstance(fn, dict) else None
+                    if name:
+                        old_by_name[name] = tool
+                old_names = set(old_by_name)
+                selected_by_sid = {}
+                for public_name, route in old_routes.items():
+                    if not isinstance(route, dict):
+                        continue
+                    sid = str(route.get("server_id") or "")
+                    raw_name = str(route.get("raw_name") or "")
+                    if sid and raw_name:
+                        selected_by_sid.setdefault(sid, set()).add(raw_name)
+
+                all_tools_by_sid = {}
+                failed_sids = set()
+                for srv in server_entries:
+                    sid = srv["id"]
+                    client = server_clients.get(sid)
+                    if not client:
+                        continue
+                    try:
+                        all_tools = client.list_tools()
+                    except Exception as e:
+                        failed_sids.add(sid)
+                        tool_errors.append(
+                            f"{srv.get('name') or sid}: 工具目录刷新失败：{e}")
+                        continue
+                    all_tools_by_sid[sid] = list(all_tools)
+                    current_names = {
+                        str(t.get("name")) for t in all_tools
+                        if isinstance(t, dict) and
+                        str(t.get("name") or "").strip()}
+                    selection = selected_by_sid.setdefault(sid, set())
+                    previous_names = server_tool_names.get(sid)
+                    if previous_names is not None:
+                        # 和前端一致：运行中新出现的工具自动纳入选择。
+                        selection.update(current_names - previous_names)
+                    # 已被服务器移除的工具不再声明；失败服务器在上面跳过。
+                    selection.intersection_update(current_names)
+                    if previous_names is not None and current_names != previous_names:
+                        try:
+                            mcp_update_status(
+                                sid, ok=True, state="connected", error="",
+                                tools=_mcp_public_tools(srv, all_tools))
+                        except (OSError, TypeError, ValueError):
+                            pass
+                    server_tool_names[sid] = current_names
+
+                final_by_name = {}
+                final_routes = {}
+                used_names = set()
+                for srv in server_entries:
+                    sid = srv["id"]
+                    if sid in all_tools_by_sid:
+                        current = all_tools_by_sid[sid]
+                        selected_raw = selected_by_sid.get(sid, set())
+                        chosen = [t for t in current
+                                  if isinstance(t, dict) and
+                                  str(t.get("name") or "") in selected_raw]
+                        chosen.sort(key=lambda t: str(t.get("name") or ""))
+                        server_name = str(srv.get("name") or sid)
+                        projected = mcp_client.openai_tools(
+                            chosen,
+                            name_fn=lambda raw, sn=server_name:
+                            mcp_client.public_tool_name(sn, raw))
+                        for raw_tool, tool in zip(chosen, projected):
+                            fn = tool.get("function") if isinstance(tool, dict) else None
+                            public_name = fn.get("name") if isinstance(fn, dict) else None
+                            raw_name = str(raw_tool.get("name") or "").strip()
+                            if (not public_name or not raw_name or
+                                    public_name in used_names):
+                                continue
+                            final_by_name[public_name] = tool
+                            final_routes[public_name] = {
+                                "server_id": sid, "raw_name": raw_name}
+                            used_names.add(public_name)
+                    else:
+                        # 刷新失败或没有可用 client：保留旧服务器声明。
+                        for public_name, route in old_routes.items():
+                            if not isinstance(route, dict):
+                                continue
+                            if (str(route.get("server_id") or "") == sid and
+                                    public_name in old_by_name and
+                                    public_name not in used_names):
+                                final_by_name[public_name] = old_by_name[public_name]
+                                final_routes[public_name] = route
+                                used_names.add(public_name)
+
+                new_names = set(final_by_name)
+                added = sorted(new_names - old_names)
+                removed = sorted(old_names - new_names)
+                updated = [
+                    name for name in sorted(new_names & old_names)
+                    if (_json_signature(final_by_name[name]) !=
+                        _json_signature(old_by_name[name]))]
+                if not (added or removed or updated):
+                    return False
+
+                # 旧声明顺序优先，新增工具按名称追加到尾部，尽量保留前缀。
+                merged_tools = []
+                remaining = dict(final_by_name)
+                for public_name in old_by_name:
+                    if public_name in remaining:
+                        merged_tools.append(remaining.pop(public_name))
+                for public_name in sorted(remaining):
+                    merged_tools.append(remaining[public_name])
+                tools = merged_tools
+                allowed_tool_server = final_routes
+                allowed_names = set(final_routes)
+                tool_catalog_names = sorted(new_names)
+                live_selection = set()
+                for values in selected_by_sid.values():
+                    live_selection.update(values)
+                selected_names = set(live_selection)
+                current_selection = sorted(live_selection)
+                tool_snapshot = {
+                    "selection": current_selection,
+                    "tools": list(tools),
+                    "routes": dict(allowed_tool_server),
+                }
+                if isinstance(session, dict):
+                    session["tool_snapshot"] = tool_snapshot
+                tools_definition_text = json.dumps(
+                    sorted(tools, key=lambda t: str(
+                        ((t.get("function") or {}).get("name") or "")
+                        if isinstance(t, dict) else "")),
+                    ensure_ascii=False, indent=2)
+                tools_schema_hash = hashlib.sha256(
+                    tools_definition_text.encode("utf-8")).hexdigest()
+
+                if added or removed:
+                    catalog_message = _render_tool_catalog_message(
+                        added, removed, tool_catalog_names)
+                    messages.append(catalog_message)
+                    try:
+                        self._sse("inject", {"items": [{
+                            "kind": "tools",
+                            "label": "Tool catalog",
+                            "content": catalog_message["content"],
+                            "added": True,
+                            "tag": "工具更新",
+                            "note": "Agent 运行中检测到 MCP 工具目录变化，"
+                                    "已在当前步骤立即注入；新增工具自动启用，"
+                                    "移除工具不再声明。",
+                        }]})
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        raise
+                return True
+
             turn_usage = None
             turn_usage_missing = False
             overflow_retries = 0
@@ -1886,6 +2059,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 # DSH 的 steering 在最近步骤边界注入，不会打断正在流式输出的 token。
                 drain_agent_steering()
+                # 运行中 MCP 工具目录变化：在下一个模型步骤前立即注入，
+                # 不把更新拖到下一轮会话。
+                try:
+                    refresh_agent_tool_catalog()
+                except (OSError, TypeError, ValueError):
+                    pass
                 # 仿 DSH checkpoint-policy：派生下一次模型请求前先落盘当前轮次。
                 checkpoint_agent_runtime()
                 # DSH 的 time-context 是 step 级：工具续跑很久时也能在后面的 step 追加。

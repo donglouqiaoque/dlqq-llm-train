@@ -748,6 +748,13 @@
   .envfield .k { flex:0 0 110px; color:var(--muted); }
   .envfield input[type="text"] { min-width:200px; }
   .envfield select { min-width:170px; }
+  /* MCP 配置页的命令/参数/工作目录等文本框要占满整行剩余宽度。 */
+  #mcp .envfield .k { flex:0 0 90px; }
+  #mcp .envfield input[type="text"] {
+    flex:1 1 auto; width:auto; min-width:200px; max-width:none;
+    box-sizing:border-box; }
+  #mcp .envfield select {
+    width:220px; max-width:100%; min-width:0; flex:0 1 220px; }
   .mcp-http { display:none; }
   .ollama-url { width:min(360px,32vw); min-width:200px; font-family:Consolas, monospace;
                 font-size:12px; }
