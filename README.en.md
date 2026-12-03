@@ -972,7 +972,8 @@ change, the session stores a tool-declaration snapshot: MCP reconnects, tool reo
 temporarily unavailable server reuse the exact same `tools` array while the user's selection and
 the tool definitions are unchanged. New tools are appended to the old declaration prefix when
 possible; removal or a same-name schema change rebuilds the declarations, and that one cache loss
-is unavoidable. While a turn is running, a detected catalog change appends the
+is unavoidable. The first turn has no historical catalog baseline, so it only stores the snapshot
+and does not inject a tool change. While a turn is running, a detected catalog change appends the
 added/removed/current-tools context immediately and updates that step's declarations instead of
 deferring the update to the next turn.
 
@@ -1011,12 +1012,15 @@ collapsed and remain collapsible when it is expanded. Every answer, reasoning ro
 carries a local-system `YYYY-MM-DD HH:mm:ss.SSS` timestamp. Clicking the
 header expands the history, and each arguments/result block expands on its own. When the turn is
 finished, stopped, or failed, the step status is cleared and no separate "done" text remains in
-the composer. Context injection, reasoning, tool calls/results, and answer segments are persisted
+the composer. Only a session interrupted by a process/OS shutdown shows a **Continue** button;
+a normally completed turn does not show it, and no text heuristic auto-resumes it. Context injection, reasoning, tool calls/results, and answer segments are persisted
 in the session's UI timeline, so they remain available after a refresh or when reopening the
 session; these fields are display-only, are not written into `model_history`, and never change the
 context sent to the model. Reasoning / tool call / answer rows
 follow in the model's actual output order. As soon as the tool name is known, the row shows
-"preparing / calling"; it changes to "done" or "failed" after execution. Arguments and results
+"preparing / calling"; it changes to "done" or "failed" after execution. Known tools show a Chinese
+short label in the timeline, and unknown tools fall back to the raw name; this is display-only and
+does not change model-facing tool names or routing. Arguments and results
 are sent back to the model in full, with no hard truncation.
 Tool results from `dlqq-mcp-server` are rendered by type: file reads as line-numbered code,
 directory listings as trees, text searches as file/line/context cards, text edits as add/delete
@@ -1025,7 +1029,7 @@ text; each tool card still exposes the original raw return. Only tools selected 
 are executed; if the model calls an unselected or unknown tool, the result is "tool does not
 exist" and MCP is not called. With a thinking level selected, reasoning and tool calls are
 interleaved above the answer in their actual order; a collapsed thinking row shows the last
-sentence of its content after "Reasoning", and expanding it hides that preview and shows the full
+non-empty line of its content after "Reasoning", and expanding it hides that preview and shows the full
 reasoning. The first thinking option, `Default`, sends no thinking parameter; only `off` explicitly
 disables thinking. DeepSeek thinks by default, so selecting
 "off" explicitly sends `thinking: {"type": "disabled"}`; the remaining levels send
@@ -1197,12 +1201,15 @@ the next pressure estimate (modeled on DSH's token-meter usage baseline). Each r
 `max_tokens` to `context window − current input − safety margin` as a final guard. A generated
 compaction summary is shown as a DSH-style **Context compaction** marker: collapsed it shows the
 compacted item count and estimated tokens, and expanding it renders the summary as Markdown; manual
-`/compact` shows the same marker.
+`/compact` shows the same marker. Tool-result pruning and history trimming use distinct titles; a
+tool-result-only prune does not generate a summary and does not clear or re-inject context snapshots.
 While Agent is running, Enter queues a message and Ctrl+Enter steers it into the current turn at
 the nearest step boundary; once the composer has content, **Queue** and **Steer** buttons appear
 next to the stop button (the primary button still stops generation). Queued messages are sent
 automatically after the turn completes and are listed above the composer with edit/remove/steer
-actions.
+actions. Each steering message has a stable request ID; pending bubbles and SSE `steer` events
+reconcile by ID and never split the answer being streamed. If the turn is stopped before claim,
+unclaimed steering is kept as queued messages.
 Turns interrupted by Stop, a stream error, or context overflow persist completed user messages and
 tool calls/results into `model_history`; missing tool results receive DSH-style
 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results, so the next turn keeps the interrupted
@@ -1212,14 +1219,25 @@ only Stop cancels it, and reopening the page restores the background-running sta
 final result.
 At every model/tool step boundary the current `messages` are atomically written to
 `.cache/agent_runtime/<session>.json`; normal completion removes the checkpoint, while a hard crash
-lets the next request recover from it (modeled on DSH's durable checkpoint policy).
+lets the next request recover from it (modeled on DSH's durable checkpoint policy). Session and
+workspace JSON files are also written atomically through a temp file plus `os.replace`. After a
+process/OS shutdown, reopening the session shows an “interrupted” notice and a **Continue** button;
+context saved at step boundaries is retained, and accepted-but-unclaimed steering is restored from
+a sidecar before new messages are processed.
 Agent's composer accepts `/compact`, and the same manual compaction is available from
 **＋ → Compact context**. Note that Agent's "max_tokens output limit" error is the per-response
 output cap, not the context window. There is no “New chat” button in the composer anymore; sessions
-are created from the left sidebar or from the **＋** on the collapsed side rail. Below the composer
+are created from the left sidebar or from the **＋** on the collapsed side rail. A fullscreen button
+in the composer toolbar reuses the same textarea, exits with Esc, and closes
+automatically when switching sessions/tabs, creating a session, or sending. Text drafts are stored
+per session, so switching restores each session's text, caret, and scroll position; image/file
+upload counters are per session too, so async completions never leak into another session. Below the composer
 is a status bar: a ring and percentage for estimated context occupancy (character-based
-approximation; images use a fixed visual-token estimate), the cache hit rate, and current-turn /
-session input-output tokens. Click any item for details; the output cap is no longer always shown.
+approximation; images use a fixed visual-token estimate), the cache hit rates for the current turn
+and the session side by side, and current-turn /
+session input-output tokens. All three items stay visible and show "—" when unavailable, so a
+config refresh or model switch cannot remove them; click any item for details and the output cap is
+no longer always shown.
 Chat and Agent answers are parsed as Markdown while streaming with about 100ms throttling; math is
 shown as literal `$...$` during generation and fully rendered by KaTeX when the turn finishes.
 After an API model finishes a turn, the UI shows both the current turn and the accumulated session

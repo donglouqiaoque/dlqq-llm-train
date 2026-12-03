@@ -93,6 +93,11 @@
 23. **解决不了先问用户，不要自行硬做**：遇到平台限制、缺少凭据/权限、需要用户操作服务器或
     仓库，或连续两次尝试仍无法验证结果时，必须立即停下来说明：当前结论、卡在哪里、可选方案、
     需要用户提供什么协助；禁止反复修改文件、盲目试错，或把未验证的改动当成结果交付。
+24. **修改需求必须一次做完**：用户提出修改需求后，必须把该需求涉及的代码、配置、文档一次性
+    全部改完，再统一汇报；禁止改到一半用“尚未完成 / 后续步骤 / 下一轮继续”收尾，也禁止把
+    本可一次完成的工作拆给用户追问。AI 无法获取当前上下文占用率，不得以“上下文空间已满 /
+    上下文不足”之类的说法拒绝、缩减或中断修改；只有遇到真实外部限制（权限被拒、工具不可用、
+    必须由用户决策）才可暂停，并须明确说明具体限制和剩余工作。
 
 ## 二、目录结构（当前架构）
 
@@ -224,6 +229,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/sessions/rename` | 会话改名 |
 | POST | `/api/sessions/move` | 把 Agent 会话移动到另一个工作区 |
 | POST | `/api/attachments` | 输入区粘贴/选择的 `.txt` / `.md` 文本写入 `.cache/attachments/<会话 ID>/<uuid>.<ext>`，返回缓存文件的绝对路径、名称和大小；单文件上限 1MB |
+| POST | `/api/attachments/check` | 草稿恢复时校验附件路径：请求体 `paths`，只接受 `.cache/attachments` 内真实存在的文件，返回 `items[{path, ok}]` |
 | GET | `/api/workspaces` | Agent 工作区注册表（路径、标题、默认工作区） |
 | POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
@@ -232,8 +238,8 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照”标签；压缩摘要也通过 `inject.items`（`kind=compaction`）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
-| POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts`；当前轮次仍接受插话时返回 `accepted=true, placement=steering`，否则 `accepted=false, placement=queue`，由前端转为排队 |
-| POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束。浏览器关闭 SSE 不等于停止 |
+| POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
+| POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
 | GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
@@ -330,12 +336,14 @@ DSH 工具结果 pruner 的 8192 字符阈值、head 4096 + tail 1024 策略裁�
 `prompt_tokens` 后用实际值平滑校准 `token_scale`（仿 DSH tokenMeter 的 usage 基线），
 并给 `max_tokens` 加上“上下文 − 当前输入 − 安全余量”的上限。压缩/溢出重试生成的摘要通过
 `inject.items`（`kind=compaction`）显示为 DSH 风格 marker：折叠显示压缩项数和估算 token，
-展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。
+展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。工具结果裁剪和历史裁剪也使用该 marker，
+但分别显示“工具结果裁剪 / 历史裁剪”；只有 `prune` 不生成摘要、不清上下文快照、不重注入。
 Agent 输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
 执行同样的手动压缩。
 Agent 的 `max_tokens` 默认 256K（有模型输出字段时用模型值，并受上下文限制），它不是上下文上限；
 单轮输出上限和上下文窗口分开计算。Chat / Agent 输入框下方的状态栏显示按字符数估算的上下文
-占用率圆环、缓存命中率，以及本轮和会话的输入/输出 token；点击任一项弹出详情，输出上限不再
+占用率圆环、本轮和会话的缓存命中率（并列显示），以及本轮和会话的输入/输出 token；三项固定显示，缺失值显示“—”，
+配置刷新/模型切换不能清空当前会话统计；点击任一项弹出详情，输出上限不再
 默认平铺。图片按固定视觉 token 估算，不按 base64 字符数计费。流式回答按约 100ms 节流解析
 Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做一次完整渲染。API 模型完成一轮后
 显示 provider 上报的
@@ -356,7 +364,7 @@ SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；�
 `notifications/tools/list_changed` 也会立即重拉工具列表。Agent 侧会同步新增/移除的工具，
 新增工具默认勾选。每次请求把实际工具目录与 `tool_catalog_snapshot` 比较，变化时注入一条
 “The available tool catalog changed” 上下文（新增/移除/当前工具），参考 DSH 的 tool
-addition/removal 记录；正在运行的 Agent 轮次还会在每个模型步骤前重新拉取 MCP 工具目录，
+addition/removal 记录；首轮没有历史基线时只保存快照，不注入工具变更。正在运行的 Agent 轮次还会在每个模型步骤前重新拉取 MCP 工具目录，
 发现新增/移除时立即把更新注入当前 `messages` 并同步本步 `tools` 声明，不等下一轮会话。
 已发出的非幂等工具不会自动重放。
 模型侧 MCP 工具名统一为 `mcp__<serverName>__<rawName>`：按 DeepSeek function-name 规则
@@ -396,7 +404,9 @@ surface 的 append/replace 折叠生成，保留有效上下文；图片在请�
 保存，当前轮次结束后自动发送；队列项支持编辑、删除、转为插话。插话通过
 `POST /api/agent/inbox` 进入内存收件箱，后端在最近的步骤边界把
 user 消息追加到 `messages` 并发送 SSE `steer`，前端显示为时间线里的用户插话卡片。
-轮次即将结束前先停止接收插话并领取最后一次；仍被拒绝的插话由前端转为排队。
+每条插话带稳定 id，前端 pending 气泡和 SSE `steer` 按 id 对账；pending 气泡不进入回答 flow，
+claim 后才移入 transcript。`POST /api/agent/stop` 会返回尚未 claim 的 `pending_steering`，
+前端把它们转成会话级排队，不会静默丢弃；轮次即将结束前仍按 DSH 语义停止接收并领取最后一次。
 浏览器刷新/关闭标签会断开 SSE，但后端 Agent 轮次继续在后台执行并落盘；只有
 `POST /api/agent/stop` 才会显式取消。重新打开页面通过 `running` 状态恢复后台会话并轮询。
 显式停止、流错误和上下文溢出等中断出口统一调用持久化辅助函数：把已完成的用户消息、
@@ -407,13 +417,17 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 每个模型/工具步骤边界把 `messages` 原子写入 `.cache/agent_runtime/<会话>.json`（仿 DSH
 checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下一次请求先与 session 旧
 `model_history` 比对，再决定是否用 checkpoint 恢复。`model_history` 保存后，下一轮不会
-自动重放未完成的模型/工具轮次，但会保留其上下文。
+自动重放未完成的模型/工具轮次，但会保留其上下文。会话/工作区 JSON 采用同目录临时文件 +
+`os.replace` 原子写；进程/关机中断后，`GET /api/sessions?id=` 会返回 `interrupted` 摘要，
+前端显示中断提示和【继续执行】入口；已 accepted 但未注入的插话写入
+`.cache/agent_runtime/<会话>.pending.json`，下一轮先恢复再处理新消息。
 带工具时按
 `tool_calls → tools/call → tool result` 循环，直到模型不再返回工具调用；
 不再使用固定 8 轮上限，用户可随时停止；
 每轮使用 SSE，最终回答逐 token 推给前端；顶部显示运行状态和用时，当前步骤状态
 （如“正在调用 …”“… 已完成，继续生成…”）紧跟“运行中 · N 秒”后面；完成/停止/失败后清空，
-输入区不再单独显示“完成”状态。**时间线折叠规则：折叠轮次时只保留用户消息（含插话）、回答
+输入区不再单独显示“完成”状态。只有检测到进程/关机中断的会话才在时间线显示中断提示和
+【继续执行】按钮；正常完成的轮次不显示该按钮，也不使用文本启发式自动续跑。**时间线折叠规则：折叠轮次时只保留用户消息（含插话）、回答
 和导致会话中断的报错；系统提示词、工具定义、工具变更、上下文注入、思考、工具调用和压缩摘要
 等其它所有内容都必须可折叠/隐藏，展开轮次后再按需展开。** 点击顶部展开历史，单条参数/结果
 再自行展开。
@@ -429,11 +443,14 @@ checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下
 自动压缩都会显示；没有摘要时显示已裁剪说明。插话发送后前端立即显示右侧插话气泡，后端在步骤边界
 注入后通过 SSE `steer` 将其标记为已注入。
 思考、工具调用、回答按模型实际输出顺序作为平级时间线行展示。
-思考行折叠时在“思考”后显示内容的最后一句话，展开后隐藏该摘要并显示完整思考。
+思考行折叠时在“思考”后显示内容的最后一非空行，展开后隐藏该摘要并显示完整思考。
+运行状态文案由回合阶段驱动（连接/等待、思考、生成工具参数、调用工具、生成回答）；
+空闲计时器只在连接/等待阶段显示中性提示，不会把思考或回答误标成“生成工具调用参数”。
 工具结果按 `dlqq-mcp-server` 的返回类型美化：文件读取为行号代码、目录树、搜索结果卡片、
 文本编辑 diff、JSON/键值、命令输出等；每张工具卡片仍保留原始返回。工具参数和结果完整回填
 给模型，不做硬截断；只执行本次勾选的工具，模型返回未勾选或不存在的工具时回填
-“工具不存在”，不调用 MCP。每条思考、回答和工具调用均显示浏览器所在系统本地时区的
+“工具不存在”，不调用 MCP。时间线里的工具标题优先显示中文短名，未知工具回退原始名；这只影响
+显示，不改变模型侧工具名、历史 `step.name` 或工具路由。每条思考、回答和工具调用均显示浏览器所在系统本地时区的
 `YYYY-MM-DD HH:mm:ss.SSS` 时间戳。
 `thinking` 支持 `default/off/low/medium/high` 等档位，按 `reasoning_efforts` 映射到实际 API
 参数值；`default` 表示不发送任何思考参数，`off` 才是显式关闭；未知模型不伪造档位，
@@ -490,7 +507,11 @@ AbortController，切换会话不中止后台流；同一会话只允许一个�
 初始页不足一屏时保留【加载更早消息】按钮。保存时用 `history_start` 合并旧前缀。
 右侧是 DSH 风格居中紧凑轮次刻度：固定间距、内部滚动、当前轮高亮，可跳转，目标未加载时先补页。
 用户消息在发送时写入 `ts`（本地完整时间），会话 JSON 持久化；发给模型前由后端剥离界面字段。
-输入区不设“新对话”按钮，统一由侧边栏或收起后的侧栏【＋】新建会话。输入框左侧【＋】菜单提供
+输入区不设“新对话”按钮，统一由侧边栏或收起后的侧栏【＋】新建会话。输入区工具栏有全屏按钮：
+全屏复用同一个 textarea，Esc 退出；切会话、切页签、新建会话或发送后会退出全屏。
+输入框文本草稿、光标/滚动位置按会话保存，图片/文件 pending 也按会话隔离；异步上传完成只写
+发起会话，切换会话不会把内容或计数带到另一个会话。
+输入框左侧【＋】菜单提供
 图片、`.txt`/`.md` 文本文件和指令；模型与思考等级合并为一个按钮；MCP 只占一个按钮和浮层。
 文本文件先经 `POST /api/attachments` 写入 `.cache/attachments/<会话 ID>/`，发送时把缓存绝对路径
 以 `[附件] ...` 行追加到用户消息末尾，会话删除时清理对应目录，并在上传时顺带清理超过 7 天的

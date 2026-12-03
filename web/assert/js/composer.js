@@ -85,6 +85,295 @@ function composerPendingTotal(kind) {
   return imagePending(kind) + filePending(kind);
 }
 
+var COMPOSER_FULLSCREEN = null;
+
+function composerInput(kind) {
+  return $(kind === 'chat' ? '#chatInput' : '#agentInput');
+}
+
+function composerBox(kind) {
+  const input = composerInput(kind);
+  return input ? input.closest('.composer') : null;
+}
+
+function composerFullscreenButton(kind) {
+  return $(kind === 'chat'
+    ? '#chatComposerFullscreen' : '#agentComposerFullscreen');
+}
+
+function composerAutoGrow(kind) {
+  const input = composerInput(kind);
+  if (!input) return;
+  if (COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind === kind) return;
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 150) + 'px';
+}
+
+function syncComposerFullscreenButton(kind) {
+  const btn = composerFullscreenButton(kind);
+  if (!btn) return;
+  const active = !!(COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind === kind);
+  btn.setAttribute('aria-expanded', active ? 'true' : 'false');
+  btn.title = active ? '退出全屏（Esc）' : '全屏输入（Esc 退出）';
+  btn.textContent = active ? '⤡' : '⛶';
+}
+
+function enterComposerFullscreen(kind) {
+  const input = composerInput(kind);
+  const box = composerBox(kind);
+  if (!input || !box || COMPOSER_FULLSCREEN) return;
+  COMPOSER_FULLSCREEN = {
+    kind,
+    height: input.style.height,
+    start: input.selectionStart,
+    end: input.selectionEnd,
+    scrollTop: input.scrollTop,
+    boxScrollTop: box.scrollTop,
+  };
+  const saved = COMPOSER_FULLSCREEN;
+  input.style.height = '';
+  box.classList.add('fullscreen');
+  document.body.classList.add('composer-fullscreen');
+  syncComposerFullscreenButton(kind);
+  setTimeout(() => {
+    if (COMPOSER_FULLSCREEN !== saved) return;
+    input.focus();
+    try {
+      input.setSelectionRange(saved.start, saved.end);
+    } catch (e) {}
+  }, 0);
+}
+
+function exitComposerFullscreen(kind) {
+  if (!COMPOSER_FULLSCREEN) return;
+  if (kind && COMPOSER_FULLSCREEN.kind !== kind) return;
+  const saved = COMPOSER_FULLSCREEN;
+  COMPOSER_FULLSCREEN = null;
+  const input = composerInput(saved.kind);
+  const box = composerBox(saved.kind);
+  if (box) {
+    box.classList.remove('fullscreen');
+    box.scrollTop = saved.boxScrollTop || 0;
+  }
+  document.body.classList.remove('composer-fullscreen');
+  if (input) {
+    input.style.height = saved.height || 'auto';
+    if (!saved.height) composerAutoGrow(saved.kind);
+    input.focus();
+    try { input.setSelectionRange(saved.start, saved.end); } catch (e) {}
+    input.scrollTop = saved.scrollTop || 0;
+  }
+  syncComposerFullscreenButton(saved.kind);
+}
+
+function toggleComposerFullscreen(kind) {
+  if (COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind === kind) {
+    exitComposerFullscreen(kind);
+  } else {
+    exitComposerFullscreen();
+    enterComposerFullscreen(kind);
+  }
+}
+
+function composerFullscreenEsc(event) {
+  if (event.key !== 'Escape' || !COMPOSER_FULLSCREEN) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.defaultPrevented) return;
+  const viewer = $('#imageViewer');
+  if (viewer && !viewer.hidden) return;
+  if (document.querySelector('.modal-mask:not([hidden])')) return;
+  if (ACTIVE_POP) return;
+  event.preventDefault();
+  exitComposerFullscreen();
+}
+
+/* ---------------- 会话级草稿：文本/光标/滚动 ---------------- */
+function composerDraftKey(kind, id) {
+  return `dlqq-${kind}-draft.${id}`;
+}
+
+function composerDraftSessionKey(kind) {
+  return `dlqq-last-${kind}-draft-session`;
+}
+
+function composerRememberDraftSession(kind, state) {
+  if (!state || !state.id) return;
+  const hasDraft = !!state.draftText ||
+    (Array.isArray(state.files) && state.files.length > 0);
+  if (!hasDraft) return;
+  try { localStorage.setItem(composerDraftSessionKey(kind), state.id); } catch (e) {}
+}
+
+function composerForgetDraftSession(kind, id) {
+  try {
+    if (!id || localStorage.getItem(composerDraftSessionKey(kind)) === id) {
+      localStorage.removeItem(composerDraftSessionKey(kind));
+    }
+  } catch (e) {}
+}
+
+function composerRestoreDraftSessionId(kind) {
+  try {
+    const id = localStorage.getItem(composerDraftSessionKey(kind)) || '';
+    if (!id) return '';
+    // 已保存的会话走正常会话恢复；只有尚未落盘的草稿会话才用指针恢复。
+    if ((SESSIONS || []).some(session => session.id === id)) return '';
+    if (!localStorage.getItem(composerDraftKey(kind, id))) return '';
+    return id;
+  } catch (e) {
+    return '';
+  }
+}
+
+function composerReadStoredDraft(kind, id) {
+  if (!id) return null;
+  try {
+    const raw = localStorage.getItem(composerDraftKey(kind, id));
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (typeof data.text !== 'string') return null;
+    return {
+      text: data.text,
+      files: Array.isArray(data.files)
+        ? data.files.filter(f => f && f.path).map(f => ({
+            name: String(f.name || '附件'),
+            path: String(f.path),
+            size: Number(f.size) || 0,
+          }))
+        : [],
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function composerSaveStoredDraft(kind, id, text, files) {
+  if (!id) return;
+  const safeFiles = Array.isArray(files)
+    ? files.filter(f => f && f.path).map(f => ({
+        name: String(f.name || '附件'),
+        path: String(f.path),
+        size: Number(f.size) || 0,
+      }))
+    : [];
+  try {
+    if (!text && !safeFiles.length) {
+      localStorage.removeItem(composerDraftKey(kind, id));
+    } else {
+      localStorage.setItem(composerDraftKey(kind, id), JSON.stringify({
+        version: 1, text: text || '', files: safeFiles,
+        updatedAt: Date.now(),
+      }));
+    }
+  } catch (e) {}
+}
+
+function composerFlush(kind) {
+  const state = composerState(kind);
+  const input = composerInput(kind);
+  if (!state || !input) return;
+  state.draftText = input.value;
+  state.draftCaretStart = input.selectionStart || 0;
+  state.draftCaretEnd = input.selectionEnd || 0;
+  state.draftScrollTop = input.scrollTop || 0;
+  composerSaveStoredDraft(kind, state.id, state.draftText, state.files);
+  composerRememberDraftSession(kind, state);
+}
+
+async function composerValidateRestoredFiles(kind, state) {
+  const files = (state.files || []).filter(f => f && f.path);
+  if (!files.length) return;
+  try {
+    const r = await api('attachments/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: files.map(f => f.path) }),
+    });
+    const valid = new Set((r.items || [])
+      .filter(item => item && item.ok).map(item => item.path));
+    const before = state.files.length;
+    state.files = state.files.filter(f => !f.path || valid.has(f.path));
+    if (state.files.length !== before) {
+      if (composerState(kind) === state) {
+        renderFileChips(kind);
+        renderComposerPrimary(kind);
+      }
+      toast('部分恢复的附件已不存在，已从草稿中移除');
+    }
+  } catch (e) {}
+}
+
+function composerActivate(kind, state) {
+  if (!state) return;
+  const input = composerInput(kind);
+  if (!input) return;
+  if (!state._draftLoaded) {
+    state._draftLoaded = true;
+    const saved = composerReadStoredDraft(kind, state.id);
+    if (saved) {
+      if (!state.draftText) state.draftText = saved.text;
+      if (!state.files || !state.files.length) {
+        state.files = saved.files.slice();
+        if (state.files.length) composerValidateRestoredFiles(kind, state);
+      }
+    }
+  }
+  input.value = state.draftText || '';
+  input.scrollTop = state.draftScrollTop || 0;
+  try {
+    input.setSelectionRange(state.draftCaretStart || 0,
+                            state.draftCaretEnd || 0);
+  } catch (e) {}
+  composerAutoGrow(kind);
+  renderImagePreviews(kind);
+  renderFileChips(kind);
+  renderComposerPrimary(kind);
+}
+
+function composerNoteInput(kind) {
+  const state = composerState(kind);
+  const input = composerInput(kind);
+  if (!state || !input) return;
+  state.draftText = input.value;
+  state.draftCaretStart = input.selectionStart || 0;
+  state.draftCaretEnd = input.selectionEnd || 0;
+  state.draftScrollTop = input.scrollTop || 0;
+  clearTimeout(state._draftTimer);
+  state._draftTimer = setTimeout(() => {
+    if (composerState(kind) === state) {
+      composerSaveStoredDraft(kind, state.id, state.draftText, state.files);
+      composerRememberDraftSession(kind, state);
+    }
+  }, 200);
+}
+
+function composerClearDraft(kind, state) {
+  if (!state) return;
+  state.draftText = '';
+  state.draftCaretStart = 0;
+  state.draftCaretEnd = 0;
+  state.draftScrollTop = 0;
+  clearTimeout(state._draftTimer);
+  composerSaveStoredDraft(kind, state.id, '');
+  composerForgetDraftSession(kind, state.id);
+}
+
+function composerClearForState(kind, state) {
+  if (!state) return;
+  if (Array.isArray(state.images)) state.images.length = 0;
+  if (Array.isArray(state.files)) state.files.length = 0;
+  composerClearDraft(kind, state);
+  const input = composerInput(kind);
+  if (input && composerState(kind) === state) {
+    input.value = '';
+    input.style.height = 'auto';
+  }
+  if (composerState(kind) === state) {
+    renderImagePreviews(kind);
+    renderFileChips(kind);
+    renderComposerPrimary(kind);
+  }
+}
+
 // 同一个位置两态：空闲显示 ↑（发送），生成中显示 ■（停止）。
 function renderComposerPrimary(kind) {
   const btn = $(kind === 'chat' ? '#btnSend' : '#btnAgentSend');
@@ -141,10 +430,8 @@ function composerPrimaryAction(kind) {
   if (state && (state.running || state.starting || state.backgroundRunning)) {
     // 客户端断开 SSE 不再等同于停止；显式停止必须通知后端取消运行中的轮次。
     if (kind === 'agent' && state.id) {
-      fetch(`/api/agent/stop?t=${TOKEN}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: state.id }),
-      }).catch(() => {});
+      // 先向后端要回尚未 claim 的插话并转为排队，再 abort 本地 SSE。
+      agentStopTurn(state);
       if (state.backgroundRunning && !state.abort) {
         state.status = '正在停止后台任务…';
         toast('正在停止后台任务…');
@@ -244,12 +531,10 @@ function openModelMenu(kind) {
         const state = composerState(kind);
         if (state) state.thinking = think.value;
         if (kind === 'chat') {
-          CHAT_CONTEXT_DATA = null;
-          CHAT_USAGE = null;
+          if (state) chatSyncState(state);
           updateChatContextMeter();
         } else {
-          AGENT_CONTEXT_DATA = null;
-          AGENT_USAGE = null;
+          if (state) agentSyncState(state);
           updateAgentContextMeter();
         }
         updateModelButton(kind);

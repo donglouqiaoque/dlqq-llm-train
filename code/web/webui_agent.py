@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import traceback
+import uuid
 from urllib.parse import urlsplit
 
 import common
@@ -444,62 +445,110 @@ def _same_model_message(left, right):
         return False
 
 
-def _workspace_instruction_files(workspace_path, touched_paths=None):
-    """读取工作区根目录和工具触碰目录链上的 AGENTS.md / CLAUDE.md。
+_INSTRUCTION_EXCLUDE_DIRS = {
+    ".git", ".cache", ".runtime", "__pycache__", "node_modules",
+    ".venv", "venv", "model", "res",
+}
+_INSTRUCTION_MAX_FILES = 200
+_INSTRUCTION_MAX_BYTES = 512 * 1024
+
+
+def _instruction_path_within(path, root_real):
+    """确认指令文件真实路径在工作区内，避免符号链接读到工作区外。"""
+    try:
+        real = os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return False
+    root_real = os.path.normcase(root_real)
+    return real == root_real or real.startswith(root_real + os.sep)
+
+
+def _workspace_instruction_files(workspace_path, touched_paths=None,
+                                 recursive=False):
+    """读取工作区指令文件；首轮/压缩后递归，普通请求按根目录+触碰链。
 
     DSH 的 baseline 只包含首次请求可见的目录；之后读取/修改文件时，会把
     cwd 到该文件之间的嵌套 AGENTS.md 作为增量指令重新投影。这里保持同样的
-    “根目录 baseline + 工具触碰目录增量”语义，避免会话中途看不到子目录规则。
+    “首轮/压缩后全量基线 + 普通请求根目录/触碰目录增量”语义。
     """
     files = []
     if not workspace_path:
         return files
     root = os.path.abspath(workspace_path)
-    root_key = os.path.normcase(root)
-    dirs = [root]
-    for raw in touched_paths or []:
-        try:
-            raw = str(raw or "").strip()
-            if not os.path.isabs(raw):
-                raw = os.path.join(root, raw)
-            target = os.path.abspath(raw)
-        except (OSError, ValueError):
-            continue
-        target_key = os.path.normcase(target)
-        if target_key != root_key and not target_key.startswith(root_key + os.sep):
-            continue
-        directory = target if os.path.isdir(target) else os.path.dirname(target)
-        chain = []
-        while directory:
-            directory_key = os.path.normcase(directory)
-            if directory_key != root_key and not directory_key.startswith(root_key + os.sep):
-                break
-            chain.append(directory)
-            parent = os.path.dirname(directory)
-            if parent == directory:
-                break
-            directory = parent
-        for item in reversed(chain):
-            if item not in dirs:
-                dirs.append(item)
-    # 目录链必须稳定排序，否则同一份指令的 digest 会在两次请求之间抖动。
-    dirs = [root] + sorted(d for d in dirs if d != root)
-    seen = set()
-    for directory in dirs:
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            path = os.path.join(directory, name)
+    if not os.path.isdir(root):
+        return files
+    root_real = os.path.realpath(root)
+    candidates = []
+    if recursive:
+        # 首轮和压缩后必须看到工作区内所有规则，不能只看根目录。
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if name.lower() not in _INSTRUCTION_EXCLUDE_DIRS and
+                not os.path.islink(os.path.join(dirpath, name)))
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                if name in filenames:
+                    candidates.append(os.path.join(dirpath, name))
+    else:
+        root_key = os.path.normcase(root)
+        dirs = [root]
+        for raw in touched_paths or []:
             try:
-                if not os.path.isfile(path) or os.path.getsize(path) > 1024 * 1024:
+                raw = str(raw or "").strip()
+                if not raw:
                     continue
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read().strip()
-            except OSError:
+                if not os.path.isabs(raw):
+                    raw = os.path.join(root, raw)
+                target = os.path.abspath(raw)
+            except (OSError, ValueError):
                 continue
-            if not text or text in seen:
+            target_key = os.path.normcase(target)
+            if target_key != root_key and not target_key.startswith(
+                    root_key + os.sep):
                 continue
-            seen.add(text)
-            display = os.path.relpath(path, root).replace(os.sep, "/")
-            files.append({"name": display, "path": path, "content": text})
+            directory = target if os.path.isdir(target) else \
+                os.path.dirname(target)
+            chain = []
+            while directory:
+                directory_key = os.path.normcase(directory)
+                if directory_key != root_key and not directory_key.startswith(
+                        root_key + os.sep):
+                    break
+                chain.append(directory)
+                parent = os.path.dirname(directory)
+                if parent == directory:
+                    break
+                directory = parent
+            for item in reversed(chain):
+                if item not in dirs:
+                    dirs.append(item)
+        # 目录链必须稳定排序，否则同一份指令的 digest 会在两次请求之间抖动。
+        dirs = [root] + sorted(d for d in dirs if d != root)
+        for directory in dirs:
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                candidates.append(os.path.join(directory, name))
+    candidates.sort(key=lambda item: os.path.relpath(
+        item, root).replace(os.sep, "/").lower())
+    total = 0
+    for path in candidates:
+        if len(files) >= _INSTRUCTION_MAX_FILES:
+            break
+        if not _instruction_path_within(path, root_real):
+            continue
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) > 1024 * 1024:
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read().strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        if total + len(text) > _INSTRUCTION_MAX_BYTES:
+            break
+        total += len(text)
+        display = os.path.relpath(path, root).replace(os.sep, "/")
+        files.append({"name": display, "path": path, "content": text})
     return files
 
 
@@ -516,13 +565,54 @@ def _instruction_digest(files):
     return out
 
 
-def _render_instruction_message(files, update=False):
+def _instruction_changes(files, previous):
+    """按文件路径比较当前指令与上一轮快照，返回增量集合。
+
+    普通请求不能因为一个文件变化就重发全部 AGENTS；首轮/压缩后仍使用全量
+    基线。这里只做路径级比较，不修改传入列表。
+    """
+    if not isinstance(previous, list):
+        previous = []
+    previous_by_path = {}
+    for item in previous:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").strip()
+        if path:
+            previous_by_path[os.path.normcase(os.path.abspath(path))] = item
+    current_by_path = {}
+    added = []
+    changed = []
+    for item in files or []:
+        path = str(item.get("path") or "").strip()
+        if not path:
+            continue
+        key = os.path.normcase(os.path.abspath(path))
+        current_by_path[key] = item
+        digest = hashlib.sha256(
+            str(item.get("content") or "").encode("utf-8")).hexdigest()
+        old = previous_by_path.get(key)
+        if old is None:
+            added.append(item)
+        elif str(old.get("digest") or "") != digest:
+            changed.append(item)
+    removed = [item for key, item in previous_by_path.items()
+               if key not in current_by_path]
+    removed.sort(key=lambda item: str(item.get("name") or ""))
+    return {"added": added, "changed": changed,
+            "files": added + changed, "removed": removed}
+
+
+def _render_instruction_message(files, update=False, removed=None):
     """把工作区指令渲染成 user 运行时上下文。
 
     DSH 把 AGENTS.md 当作独立 agent-instructions 消息：首次请求注入 baseline，
     之后只在文件变化时追加替换消息；这里保持同样的“baseline + 更新”语义。
     """
-    if not files:
+    removed = [str(item.get("name") if isinstance(item, dict) else item)
+               for item in (removed or [])]
+    removed = [item for item in removed if item]
+    if not files and not removed:
         if not update:
             return None
         body = "当前工作区没有生效的 AGENTS.md / CLAUDE.md；之前的指令快照不再适用。"
@@ -531,6 +621,9 @@ def _render_instruction_message(files, update=False):
         parts = []
         for item in files:
             parts.append(f"文件：{item.get('name') or ''}\n{item.get('content') or ''}")
+        if removed:
+            parts.append("已移除的指令文件（不再生效）：\n" +
+                         "\n".join(f"- {name}" for name in removed))
         body = "\n\n".join(parts)
         if len(body) > 32768:
             body = body[:32768] + "\n\n[工作区指令已截断]"
@@ -632,7 +725,8 @@ def _mcp_servers_label(servers):
 
 
 def _agent_injection_items(workspace, workspace_path, instruction_files=None,
-                           instruction_added=False, runtime_sections=None,
+                           instruction_added=False, instruction_removed=None,
+                           runtime_sections=None,
                            runtime_added=False, time_snapshot="",
                            first_request=False):
     """只描述本轮真正追加进 model_history 的上下文。
@@ -644,6 +738,7 @@ def _agent_injection_items(workspace, workspace_path, instruction_files=None,
     if instruction_added:
         files = instruction_files if instruction_files is not None else \
             _workspace_instruction_files(workspace_path)
+        removed = instruction_removed or []
         tag = "首次注入" if first_request else "已更新"
         if files:
             for item in files:
@@ -654,7 +749,19 @@ def _agent_injection_items(workspace, workspace_path, instruction_files=None,
                     "note": ("首次请求注入工作区指令 baseline" if first_request
                              else "指令文件内容变化，追加新的替换快照"),
                 })
-        else:
+        if removed:
+            for item in removed:
+                name = (item.get("name") if isinstance(item, dict)
+                        else str(item or ""))
+                if not name:
+                    continue
+                items.append({
+                    "kind": "agents", "label": name,
+                    "content": f"指令文件已从工作区移除，不再生效：{name}",
+                    "added": False, "tag": tag,
+                    "note": "指令文件被移除，追加失效说明",
+                })
+        if not files and not removed:
             items.append({
                 "kind": "agents", "label": "AGENTS.md / CLAUDE.md",
                 "content": "当前工作区没有生效的工作区指令文件；之前的指令快照不再适用。",
@@ -881,13 +988,16 @@ def _context_safety(context):
 
 
 def _prune_surface_tool_results(messages, threshold=8192,
-                                head_chars=4096, tail_chars=1024):
+                                head_chars=4096, tail_chars=1024, stats=None):
     """按 DSH compaction-tool-result-pruner 的 head/middle/tail 策略裁剪工具结果。
 
     只在上下文压力已经超过阈值时调用；返回新的消息列表，不修改调用方原列表。
     预览、代码和 diff 的开头 4096 字 + 结尾 1024 字保留，中间替换为固定标记。
+    ``stats`` 可选，用于记录裁剪项数/字符数，供压缩卡片和日志排查。
     """
     changed = False
+    pruned_items = 0
+    pruned_chars = 0
     out = []
     for msg in messages or []:
         if not isinstance(msg, dict) or msg.get("role") != "tool":
@@ -903,8 +1013,13 @@ def _prune_surface_tool_results(messages, threshold=8192,
             + "\n\n[... tool result middle pruned ...]\n\n"
             + content[-tail_chars:]
         )
+        pruned_items += 1
+        pruned_chars += max(0, len(content) - len(item["content"]))
         out.append(item)
         changed = True
+    if isinstance(stats, dict):
+        stats["pruned_items"] = pruned_items
+        stats["pruned_chars"] = pruned_chars
     return out if changed else messages
 
 
@@ -928,6 +1043,16 @@ def _trim_for_context(messages, context, reserve=256000, scale=1.0):
         kept.append(group)
         used += n
     return [m for g in system + list(reversed(kept)) for m in g]
+
+
+def _trim_compacted(messages, context, output, scale, meta):
+    """裁剪并记录插入位置：摘要/AGENTS 必须插在 system 之后、保留消息之前。"""
+    trimmed = _trim_for_context(messages, context, output, scale=scale)
+    if isinstance(meta, dict):
+        meta["mode"] = "trim"
+        meta["insert_at"] = 1 if (trimmed and isinstance(trimmed[0], dict)
+                                  and trimmed[0].get("role") == "system") else 0
+    return trimmed
 
 
 def _message_content_text(msg):
@@ -1077,6 +1202,49 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
         return ""
 
 
+def reinject_context_after_compaction(compacted, meta, workspace,
+                                      workspace_path):
+    """压缩后在同一轮补回 AGENTS / runtime-context。
+
+    summary 模式插在摘要之后、最近消息之前；trim 模式插在 system 之后；
+    prune 只裁剪工具结果，不生成摘要，也不重注入。返回新的消息列表、界面
+    卡片和要写回会话的快照，调用方负责更新保存值。
+    """
+    result = list(compacted or [])
+    mode = str((meta or {}).get("mode") or "summary")
+    if mode == "prune":
+        return {"messages": result, "items": [], "changed": False}
+    files = _workspace_instruction_files(workspace_path, recursive=True)
+    sections = _runtime_context_sections(
+        workspace_path, (workspace or {}).get("title") or "")
+    additions = []
+    if files:
+        additions.append(_render_instruction_message(files, update=True))
+    additions.append(_render_runtime_context_message(sections, update=True))
+    insert_at = meta.get("insert_at") if isinstance(meta, dict) else 0
+    if not isinstance(insert_at, int):
+        insert_at = 1 if (result and isinstance(result[0], dict)
+                          and result[0].get("role") == "system") else 0
+    insert_at = max(0, min(len(result), insert_at))
+    result[insert_at:insert_at] = [item for item in additions
+                                   if item is not None]
+    items = _agent_injection_items(
+        workspace=workspace, workspace_path=workspace_path,
+        instruction_files=files, instruction_added=bool(files),
+        runtime_sections=sections, runtime_added=True,
+        first_request=False) or []
+    paths = [str(item.get("path") or "").strip() for item in files
+             if str(item.get("path") or "").strip()]
+    return {
+        "messages": result,
+        "items": items,
+        "changed": True,
+        "instruction_snapshot": _instruction_digest(files),
+        "context_snapshot": sections,
+        "instruction_paths": paths,
+    }
+
+
 def compact_for_context(api, upstream, messages, context, output, tools=None,
                         force=False, meta=None, scale=1.0):
     """上下文压缩：优先摘要旧历史；失败时退回确定性裁剪。
@@ -1094,13 +1262,16 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
         return messages
     # DSH 在压力/溢出时先做确定性的工具结果 head/middle/tail 裁剪，再决定是否
     # 需要摘要；裁剪若已降到阈值以下，就不再消耗一次摘要请求。
+    prune_stats = {}
     if current_tokens > threshold:
-        pruned = _prune_surface_tool_results(messages)
+        pruned = _prune_surface_tool_results(messages, stats=prune_stats)
         if pruned is not messages:
             messages = pruned
             current_tokens = context_tokens(messages, tools, scale)
             if isinstance(meta, dict):
                 meta["pruned"] = True
+                meta["pruned_items"] = prune_stats.get("pruned_items", 0)
+                meta["pruned_chars"] = prune_stats.get("pruned_chars", 0)
             if current_tokens <= threshold and not force:
                 if isinstance(meta, dict):
                     meta["mode"] = "prune"
@@ -1110,9 +1281,7 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
               and m[0].get("role") == "system"]
     rest = [g for g in groups if g not in system]
     if len(rest) < 2:
-        if isinstance(meta, dict):
-            meta["mode"] = "trim"
-        return _trim_for_context(messages, context, output, scale=scale)
+        return _trim_compacted(messages, context, output, scale, meta)
     retain = max(2048, int(max(0, context - output) * 0.16))
     keep = []
     used = 0
@@ -1134,9 +1303,7 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
     summary = _summary_history(api, upstream, old, prefix=prefix,
                                tools=tools, context=context, scale=scale)
     if not summary:
-        if isinstance(meta, dict):
-            meta["mode"] = "trim"
-        return _trim_for_context(messages, context, output, scale=scale)
+        return _trim_compacted(messages, context, output, scale, meta)
     summary = summary[:48000]
     tail = [m for group in keep for m in group]
     out = list(prefix) + [{
@@ -1152,40 +1319,64 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
     }] + tail
     if not force and context_tokens(out, tools, scale) >= context_tokens(
             messages, tools, scale):
-        if isinstance(meta, dict):
-            meta["mode"] = "trim"
-        return _trim_for_context(messages, context, output, scale=scale)
+        return _trim_compacted(messages, context, output, scale, meta)
     if isinstance(meta, dict):
         meta["mode"] = "summary"
         meta["summary"] = summary
         meta["items"] = shadowed_items
         meta["tokens"] = shadowed_tokens
+        meta["pruned_items"] = prune_stats.get("pruned_items", 0)
+        meta["pruned_chars"] = prune_stats.get("pruned_chars", 0)
+        meta["insert_at"] = len(prefix) + 1
     return out
 
 
 def _compaction_injection_item(summary, auto=True, items=None, tokens=None,
-                               mode=""):
-    """把压缩摘要作为可见的 DSH 风格 compaction marker。"""
+                               mode="", pruned_items=None, pruned_chars=None):
+    """把压缩结果作为可见的 marker；摘要/裁剪/工具裁剪文案必须区分。"""
     text = str(summary or "")
-    if not text:
-        text = ("（本次上下文压缩没有返回摘要，已按工具结果/历史裁剪完成。）"
+    mode = str(mode or ("summary" if text else "trim"))
+    available = bool(text) and mode == "summary"
+    pruned_items = int(pruned_items or 0)
+    pruned_chars = int(pruned_chars or 0)
+    if mode == "prune":
+        label = "工具结果裁剪"
+        tag = "工具结果裁剪"
+        content = text or (
+            f"已裁剪 {pruned_items} 个过大的工具结果"
+            f"（约减少 {pruned_chars} 字符），未生成摘要；"
+            "后续请求直接使用裁剪后的历史。")
+        note = "只缩短工具返回内容，未生成摘要；快照和 AGENTS/工作区不会重注入。"
+    elif mode == "trim":
+        label = "历史裁剪"
+        tag = "历史裁剪"
+        content = text or "本次未生成摘要，已丢弃部分旧历史。"
+        note = ("旧历史被裁剪；如 AGENTS/工作区被移出，会随后重注入。")
+    else:
+        label = "上下文压缩"
+        tag = "压缩摘要" if auto else "手动压缩"
+        content = text or ("（本次上下文压缩没有返回摘要，"
+                           "已按历史裁剪完成。）" if auto else
+                           "（本次手动压缩没有返回摘要，"
+                           "已按历史裁剪完成。）")
+        note = ("自动压缩旧上下文后生成，后续请求使用该摘要代替被压缩的历史。"
                 if auto else
-                "（本次手动压缩没有返回摘要，已按工具结果/历史裁剪完成。）")
+                "手动压缩上下文后生成，后续请求使用该摘要代替被压缩的历史。")
     return {
         "kind": "compaction",
-        "label": "Context compaction",
-        "content": text,
+        "label": label,
+        "content": content,
         "added": True,
-        "tag": "压缩摘要" if auto else "手动压缩",
+        "tag": tag,
         "auto": bool(auto),
-        "mode": str(mode or ("summary" if summary else "trim")),
-        "available": bool(summary),
-        "summary": str(summary or ""),
+        "mode": mode,
+        "available": available,
+        "summary": text if available else "",
         "items": int(items or 0),
         "tokens": int(tokens or 0),
-        "note": ("自动压缩旧上下文后生成，后续请求使用该摘要代替被压缩的历史。"
-                 if auto else
-                 "手动压缩上下文后生成，后续请求使用该摘要代替被压缩的历史。"),
+        "pruned_items": pruned_items,
+        "pruned_chars": pruned_chars,
+        "note": note,
     }
 
 
@@ -1252,30 +1443,86 @@ def _agent_runtime_deactivate(session_id, runtime=None):
 
 
 def _agent_cancel(session_id):
-    """显式停止 Agent 轮次；浏览器断开 SSE 不再等同于用户点击停止。"""
+    """显式停止 Agent 轮次；保留尚未注入的插话供前端转为排队。"""
     if not session_id:
-        return False
+        return {"stopped": False, "pending_steering": []}
     with AGENT_INBOX_LOCK:
         runtime = AGENT_INBOX.get(session_id)
         if runtime is None:
-            return False
+            return {"stopped": False, "pending_steering": []}
+        # 已 accepted 但未在步骤边界领取的插话不能因为停止而消失。
+        pending = list(runtime.get("inbox") or [])
+        runtime["inbox"] = []
         runtime["accepting"] = False
         cancel = runtime.get("cancel")
         if cancel is not None:
             cancel.set()
-        return True
+    # pending 已返回给前端转排队，sidecar 不能保留，避免下一轮重复注入。
+    _save_agent_pending(session_id, [])
+    return {"stopped": True, "pending_steering": pending}
 
 
-def _agent_steer(session_id, content, ts=""):
-    """把插话放入正在运行轮次的下一步收件箱；空闲/已结束返回 False。"""
+def _agent_pending_path(session_id):
+    if not session_id:
+        return None
+    return os.path.join(AGENT_RUNTIME_DIR, session_id + ".pending.json")
+
+
+def _save_agent_pending(session_id, items):
+    path = _agent_pending_path(session_id)
+    if not path:
+        return
+    try:
+        os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
+        clean = []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if content in (None, "", []):
+                continue
+            clean.append({
+                "id": str(item.get("id") or ""),
+                "content": content,
+                "ts": str(item.get("ts") or ""),
+            })
+        if not clean:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"items": clean}, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _agent_steer(session_id, content, ts="", request_id=""):
+    """把插话放入正在运行轮次的下一步收件箱；空闲/已结束返回 None。
+
+    每一条插话都带稳定 id，前端 pending 气泡和 SSE steer 按 id 对账，
+    不再依赖文本或时间戳（同一内容同时插话会互相错配）。
+    """
     if not session_id or content in (None, "", []):
-        return False
+        return None
     with AGENT_INBOX_LOCK:
         runtime = AGENT_INBOX.get(session_id)
         if runtime is None or not runtime.get("accepting"):
-            return False
-        runtime["inbox"].append({"content": content, "ts": str(ts or "")})
-        return True
+            return None
+        item = {
+            "id": str(request_id or uuid.uuid4().hex),
+            "content": content,
+            "ts": str(ts or ""),
+        }
+        runtime["inbox"].append(item)
+        pending = list(runtime["inbox"])
+    _save_agent_pending(session_id, pending)
+    return item
 
 
 def _agent_take_steering(session_id):
@@ -1287,7 +1534,38 @@ def _agent_take_steering(session_id):
             return []
         items = runtime["inbox"]
         runtime["inbox"] = []
-        return items
+    _save_agent_pending(session_id, [])
+    return items
+
+
+def load_agent_pending_steering(session_id):
+    """进程/关机中断后恢复尚未注入的插话；读取后不立即删除。"""
+    path = _agent_pending_path(session_id)
+    if not path:
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if content in (None, "", []):
+            continue
+        out.append({"id": str(item.get("id") or ""),
+                    "content": content,
+                    "ts": str(item.get("ts") or "")})
+    return out
+
+
+def clear_agent_pending_steering(session_id):
+    _save_agent_pending(session_id, [])
 
 
 def _agent_pending_steering(session_id):

@@ -1,6 +1,14 @@
 function updateChatBackend() {
-  CHAT_CONTEXT_DATA = null;
-  CHAT_USAGE = null;
+  // 配置刷新/模型切换只更新模型信息，不能把当前会话已恢复的统计清空。
+  const state = CURRENT_CHAT_SESSION
+    ? CHAT_STATES.get(CURRENT_CHAT_SESSION) : null;
+  if (state) {
+    chatSyncState(state);
+  } else {
+    CHAT_CONTEXT_DATA = null;
+    CHAT_USAGE = null;
+    CHAT_SESSION_USAGE = null;
+  }
   const c = selectedChatConfig($('#chatConfig').value);
   const remote = !!(c && (c.backend === 'ollama' || c.backend === 'openai'));
   const sel = $('#chatThinking');
@@ -397,8 +405,14 @@ $('#agentModel').addEventListener('change', () => {
   updateAgentToolCount();
   updateModelButton('agent');
 });
-$('#chatInput').addEventListener('input', () => renderComposerPrimary('chat'));
-$('#agentInput').addEventListener('input', () => renderComposerPrimary('agent'));
+$('#chatInput').addEventListener('input', () => {
+  composerNoteInput('chat');
+  renderComposerPrimary('chat');
+});
+$('#agentInput').addEventListener('input', () => {
+  composerNoteInput('agent');
+  renderComposerPrimary('agent');
+});
 $('#agentInput').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -406,8 +420,25 @@ $('#agentInput').addEventListener('keydown', e => {
   }
 });
 $('#agentInput').addEventListener('input', e => {
-  e.target.style.height = 'auto';
-  e.target.style.height = Math.min(e.target.scrollHeight, 150) + 'px';
+  composerAutoGrow('agent');
+  composerNoteInput('agent');
+});
+$('#chatComposerFullscreen').addEventListener('click', () => {
+  toggleComposerFullscreen('chat');
+});
+$('#agentComposerFullscreen').addEventListener('click', () => {
+  toggleComposerFullscreen('agent');
+});
+document.addEventListener('keydown', composerFullscreenEsc);
+window.addEventListener('pagehide', () => {
+  composerFlush('chat');
+  composerFlush('agent');
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    composerFlush('chat');
+    composerFlush('agent');
+  }
 });
 $('#btnEnvInstall').onclick = installEnv;
 $('#envTorchCategory').onchange = () => updateTorchCategory('', false);

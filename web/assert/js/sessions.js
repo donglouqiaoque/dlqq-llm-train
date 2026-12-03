@@ -1,5 +1,10 @@
+const SESSION_SWITCH_SEQ = { chat: 0, agent: 0 };
+
 async function openSession(kind, id) {
   if (!id) return;
+  composerFlush(kind);
+  const switchSeq = (SESSION_SWITCH_SEQ[kind] || 0) + 1;
+  SESSION_SWITCH_SEQ[kind] = switchSeq;
   if (kind === 'agent') {
     const existing = AGENT_STATES.get(id);
     if (existing && existing.loaded) {
@@ -17,6 +22,7 @@ async function openSession(kind, id) {
   try {
     const r = await api('sessions?id=' + encodeURIComponent(id) +
       `&history_page=1&history_turns=${HISTORY_TURNS}`);
+    if (switchSeq !== SESSION_SWITCH_SEQ[kind]) return;
     if (!r.ok || !r.session) return;
     const data = r.session;
     WORKSPACES = r.workspaces || WORKSPACES;
@@ -52,6 +58,7 @@ async function openSession(kind, id) {
       chatSyncState(state);
       chatRefreshControls(state);
       updateChatContextMeter();
+      composerActivate('chat', state);
       renderConversationRail('chat');
       scrollConversationToBottom('chat');
     } else {
@@ -109,6 +116,7 @@ async function openSession(kind, id) {
       state.historyHasMore = !!r.history_has_more;
       state.historyOutline = r.history_outline || [];
       state.contextData = data.last_context || null;
+      state.interrupted = data.interrupted || null;
       // 旧会话还没有 last_context 时，用最后一轮真实 prompt_tokens 兜底，
       // 不再用当前历史重新估算出一个和上次显示不一致的数值。
       if (!state.contextData && state.usage &&
@@ -139,6 +147,8 @@ async function openSession(kind, id) {
       agentApplyStateOptions(state);
       agentRefreshControls(state);
       updateAgentContextMeter();
+      composerActivate('agent', state);
+      agentRenderInterruptedNotice(state);
       renderConversationRail('agent');
       scrollConversationToBottom('agent');
     }
@@ -538,6 +548,12 @@ async function deleteSession(id) {
   if (!(await confirmSessionDelete(target))) return;
   const runState = AGENT_STATES.get(id);
   const chatState = CHAT_STATES.get(id);
+  try {
+    localStorage.removeItem(composerDraftKey('chat', id));
+    localStorage.removeItem(composerDraftKey('agent', id));
+  } catch (e) {}
+  composerForgetDraftSession('chat', id);
+  composerForgetDraftSession('agent', id);
   // 先中止正在生成的轮次，但不提前删除前端状态；后端确认删除成功后再清理。
   if (runState && runState.abort) runState.abort.abort();
   if (chatState && chatState.abort) chatState.abort.abort();
@@ -648,7 +664,10 @@ async function deleteCurrentSession(kind) {
 }
 
 function newChatSession() {
-  const state = chatEnsureState(newSessionId());
+  composerFlush('chat');
+  exitComposerFullscreen('chat');
+  const draftId = CURRENT_CHAT_SESSION ? '' : composerRestoreDraftSessionId('chat');
+  const state = chatEnsureState(draftId || newSessionId());
   state.loaded = true;
   state.title = '';
   state.history = [];
@@ -671,6 +690,7 @@ function newChatSession() {
   $('#chatSessionTitle').textContent = '';
   renderImagePreviews('chat');
   renderFileChips('chat');
+  composerActivate('chat', state);
   renderChatSessions();
   chatRefreshControls(state);
   updateChatContextMeter();
@@ -784,10 +804,15 @@ async function addTextFiles(kind, files) {
     accepted.push(file);
   });
   if (!accepted.length) return;
-  const draft = fileDraft(kind, true);
-  const sid = composerSessionId(kind);
-  FILE_PENDING[kind] = (FILE_PENDING[kind] || 0) + accepted.length;
-  renderComposerPrimary(kind);
+  const targetState = fileState(kind, true);
+  const draft = targetState.files;
+  const sid = targetState.id;
+  const bump = delta => {
+    targetState.filePending = Math.max(0,
+      (targetState.filePending || 0) + delta);
+  };
+  bump(accepted.length);
+  if (composerState(kind) === targetState) renderComposerPrimary(kind);
   for (const file of accepted) {
     try {
       const content = await file.text();
@@ -803,14 +828,19 @@ async function addTextFiles(kind, files) {
     } catch (e) {
       toast('文件读取失败：' + file.name);
     } finally {
-      FILE_PENDING[kind] = Math.max(0, FILE_PENDING[kind] - 1);
-      renderFileChips(kind);
-      renderComposerPrimary(kind);
+      bump(-1);
+      // 异步返回时可能已切到别的会话；只更新发起附件的会话 DOM。
+      if (composerState(kind) === targetState) {
+        renderFileChips(kind);
+        renderComposerPrimary(kind);
+      }
     }
   }
 }
 
 function filePending(kind) {
+  const state = composerState(kind);
+  if (state && typeof state.filePending === 'number') return state.filePending;
   return FILE_PENDING[kind] || 0;
 }
 
@@ -859,6 +889,8 @@ function renderImagePreviews(kind) {
 }
 
 function imagePending(kind) {
+  const state = composerState(kind);
+  if (state && typeof state.imagePending === 'number') return state.imagePending;
   return IMAGE_PENDING[kind] || 0;
 }
 
@@ -867,7 +899,10 @@ function addImages(kind, files) {
     toast('当前模型未声明图片输入');
     return;
   }
+  let targetState = composerState(kind);
   const images = imageDraft(kind, true);
+  if (!targetState) targetState = composerState(kind);
+  if (!targetState) return;
   const incoming = [...(files || [])].filter(
     file => file && file.type && file.type.startsWith('image/'));
   if (!incoming.length) return;
@@ -879,19 +914,23 @@ function addImages(kind, files) {
   if (!accepted.length) return;
   const batch = new Array(accepted.length);
   let left = accepted.length;
-  IMAGE_PENDING[kind] = imagePending(kind) + accepted.length;
-  renderComposerPrimary(kind);
+  const bump = delta => {
+    targetState.imagePending = Math.max(0,
+      (targetState.imagePending || 0) + delta);
+  };
+  bump(accepted.length);
+  if (composerState(kind) === targetState) renderComposerPrimary(kind);
   const finish = () => {
     if (left > 0) return;
     const valid = batch.filter(Boolean);
     if (valid.length) images.push(...valid);
-    renderImagePreviews(kind);
+    if (composerState(kind) === targetState) renderImagePreviews(kind);
   };
   accepted.forEach((file, index) => {
     if (file.size > 6 * 1024 * 1024) {
       toast('图片不能超过 6MB');
       left -= 1;
-      IMAGE_PENDING[kind] = Math.max(0, imagePending(kind) - 1);
+      bump(-1);
       finish();
       return;
     }
@@ -899,12 +938,12 @@ function addImages(kind, files) {
     reader.onload = () => {
       batch[index] = String(reader.result || '');
       left -= 1;
-      IMAGE_PENDING[kind] = Math.max(0, imagePending(kind) - 1);
+      bump(-1);
       finish();
     };
     reader.onerror = () => {
       left -= 1;
-      IMAGE_PENDING[kind] = Math.max(0, imagePending(kind) - 1);
+      bump(-1);
       finish();
     };
     reader.readAsDataURL(file);
@@ -928,19 +967,12 @@ function clipboardFiles(dt) {
 function handleComposerPaste(kind, event) {
   const dt = event.clipboardData;
   if (!dt) return;
-  const state = kind === 'chat'
-    ? CHAT_STATES.get(CURRENT_CHAT_SESSION)
-    : AGENT_STATES.get(CURRENT_AGENT_SESSION);
-  const busy = (kind === 'chat' && (chatAbort || (state && state.starting))) ||
-               (state && (state.running || state.starting));
+  // 生成的会话也允许粘贴附件：附件先进入当前草稿，发送/排队/插话时
+  // 继续走 userMessageContent() 的附件链路；发送按钮的 pending 校验会
+  // 阻止“附件还没读完就发送”。不再用 busy 直接拦截粘贴。
   const files = clipboardFiles(dt);
   const images = files.filter(f => f.type && f.type.startsWith('image/'));
   const texts = files.filter(f => /\.(txt|md)$/i.test(f.name || ''));
-  if (busy && (images.length || texts.length)) {
-    event.preventDefault();
-    toast('当前会话正在生成，请停止后再粘贴图片或文件');
-    return;
-  }
   if (images.length) {
     const hasText = [...(dt.items || [])].some(
       item => item.kind === 'string' && item.type === 'text/plain');

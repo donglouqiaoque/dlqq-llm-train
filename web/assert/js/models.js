@@ -428,20 +428,18 @@ function agentThinkText(think) {
   return last;
 }
 
-// 折叠状态只显示思考内容的最后一句话；展开后交给完整 think-flow。
+// 折叠状态只显示思考内容的最后一行；展开后交给完整 think-flow。
 function agentThinkPreviewText(think) {
   if (!think || !think.flow) return '';
+  // 先保留原始换行，按行取最后一条非空内容。不能先把换行折叠成空格，
+  // 也不能按句号/问号切分，否则预览会显示半句话并随标点跳变。
   const text = Array.from(think.flow.querySelectorAll('.think-text'))
-    .map(node => node.textContent || '').join('\n')
-    .replace(/\s+/g, ' ').trim();
-  if (!text) return '';
-  const parts = text.match(/[^。！？!?；;.\n]+[。！？!?；;.]?/g) || [];
-  let last = '';
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    if (parts[i].trim()) { last = parts[i].trim(); break; }
-  }
-  if (!last) last = text;
-  return last.length > 110 ? '…' + last.slice(-110) : last;
+    .map(node => node.textContent || '').join('\n');
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  let last = lines.length ? lines[lines.length - 1] : text.trim();
+  if (!last) return '';
+  // 长行保留开头并在末尾省略，和输入框/代码预览的阅读方向一致。
+  return last.length > 110 ? last.slice(0, 110) + '…' : last;
 }
 
 function agentUpdateThinkPreview(think) {
@@ -484,19 +482,23 @@ const TOOL_LABELS = {
 };
 
 function agentToolLabel(name) {
-  if (TOOL_LABELS[name]) return TOOL_LABELS[name];
-  const raw = String(name || '');
-  // 模型侧 MCP 工具名是 mcp__<server>__<raw>；时间线标题显示 raw / server，
-  // 不把完整公共名拆成难读的空格。
+  // 模型侧 MCP 工具名是 mcp__<server>__<raw>；TOOL_LABELS 的键是原始工具名。
+  // 必须先解析公共名再查表，否则已知工具永远命中不到中文映射。
+  let raw = String(name || '');
+  let server = '';
   if (raw.startsWith('mcp__')) {
     const rest = raw.slice(5);
     const sep = rest.indexOf('__');
     if (sep > 0) {
-      const server = rest.slice(0, sep);
-      const tool = rest.slice(sep + 2);
-      return tool ? `${tool} · ${server}` : server;
+      server = rest.slice(0, sep);
+      raw = rest.slice(sep + 2);
     }
   }
+  const label = TOOL_LABELS[raw];
+  if (label) return label;
+  // 未知工具仍显示原始名；多服务器重名时再补充服务器名，避免默认把
+  // 已知中文标题拉长成“读取文件 · dlqq-mcp”。
+  if (server) return `${raw} · ${server}`;
   return raw.replace(/^dlqq_/, '').replace(/_/g, ' ') || '工具';
 }
 

@@ -1,9 +1,13 @@
 function agentNewChat(wid) {
+  composerFlush('agent');
+  exitComposerFullscreen('agent');
   if (typeof wid === 'string' && wid) CURRENT_AGENT_WORKSPACE = wid;
   if (!CURRENT_AGENT_WORKSPACE) CURRENT_AGENT_WORKSPACE = DEFAULT_WORKSPACE_ID;
   if (CURRENT_AGENT_WORKSPACE) AGENT_COLLAPSED.delete(CURRENT_AGENT_WORKSPACE);
   const prev = composerState('agent');
-  const state = agentEnsureState(newSessionId());
+  const draftId = CURRENT_AGENT_SESSION
+    ? '' : composerRestoreDraftSessionId('agent');
+  const state = agentEnsureState(draftId || newSessionId());
   state.loaded = true;
   state.title = '';
   state.history = [];
@@ -50,6 +54,7 @@ function agentNewChat(wid) {
   $('#agentSessionTitle').textContent = '';
   renderImagePreviews('agent');
   renderFileChips('agent');
+  composerActivate('agent', state);
   if ($('#agentMcpEnabled')) $('#agentMcpEnabled').checked = state.mcpEnabled;
   fillAgentMcpToolSource();
   renderAgentMcpServers();
@@ -183,9 +188,47 @@ async function agentCompact() {
   }
 }
 
+async function agentStopTurn(state) {
+  if (!state || !state.id) return;
+  try {
+    const resp = await fetch(`/api/agent/stop?t=${TOKEN}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: state.id }),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const pending = Array.isArray(data.pending_steering)
+      ? data.pending_steering : [];
+    if (!pending.length) return;
+    // 已 accepted 但未 claim 的插话不能静默丢；停止后转成会话级排队，
+    // 用户能看到并决定下一条消息何时发送。
+    pending.forEach(item => {
+      const content = item.content;
+      const text = contentParts(content).text || '';
+      agentQueued(state).push({
+        text,
+        content,
+        ts: item.ts || nowStamp(),
+        images: [],
+      });
+    });
+    if (CURRENT_AGENT_SESSION === state.id) renderAgentQueue(state);
+    toast('已停止；未注入的插话已保留到排队');
+  } catch (e) {}
+}
+
 async function agentSend(options) {
   options = options || {};
-  const queuedItem = options.queued || null;
+  const continuedItem = typeof options.continueText === 'string' &&
+    options.continueText.trim()
+    ? {
+        text: options.continueText.trim(),
+        content: options.continueText.trim(),
+        ts: nowStamp(),
+        images: [],
+      }
+    : null;
+  const queuedItem = options.queued || continuedItem;
   const text = queuedItem ? queuedItem.text : $('#agentInput').value.trim();
   const model = $('#agentModel').value;
   const mcpOn = $('#agentMcpEnabled') ? $('#agentMcpEnabled').checked : true;
@@ -204,6 +247,8 @@ async function agentSend(options) {
   if (!CURRENT_AGENT_SESSION) CURRENT_AGENT_SESSION = newSessionId();
   const state = agentEnsureState(CURRENT_AGENT_SESSION);
   if (!state) return;
+  state.interrupted = null;
+  agentClearInterruptedNotice(state);
   try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
   if (imageDraft('agent').length && !modelHasImages('agent')) {
     return toast('当前模型未声明图片输入');
@@ -218,26 +263,27 @@ async function agentSend(options) {
       const steerContent = userMessageContent(text, 'agent');
       if (!steerContent) return;
       const ts = nowStamp();
+      const requestId = agentRequestId();
       const pendingSteer = state.turnOut
-        ? agentSteerStep(state.turnOut, steerContent, ts, true)
+        ? agentSteerStep(state.turnOut, steerContent, ts, true, requestId)
         : null;
       if (pendingSteer && CURRENT_AGENT_SESSION === state.id) {
         agentScrollIf(true);
       }
-      const accepted = await agentPostSteer(state, steerContent, ts);
-      if (!accepted) {
-        if (pendingSteer) pendingSteer.remove();
+      const posted = await agentPostSteer(
+        state, steerContent, ts, requestId);
+      if (CURRENT_AGENT_SESSION !== state.id) return;
+      if (!posted || !posted.accepted) {
+        if (pendingSteer && pendingSteer.classList.contains('pending')) {
+          pendingSteer.remove();
+        }
         enqueueAgentMessage(state, text);
         $('#agentInput').value = '';
         $('#agentInput').style.height = 'auto';
         renderComposerPrimary('agent');
         return toast('当前轮次即将结束，已转为排队发送');
       }
-      clearImages('agent');
-      clearFiles('agent');
-      $('#agentInput').value = '';
-      $('#agentInput').style.height = 'auto';
-      renderComposerPrimary('agent');
+      composerClearForState('agent', state);
       return toast('已插话，将在当前步骤结束后注入');
     }
     enqueueAgentMessage(state, text);
@@ -269,7 +315,9 @@ async function agentSend(options) {
   state.tools = selectedTools;
   state.status = '运行中…';
   agentSyncState(state);
+  exitComposerFullscreen('agent');
   if (!queuedItem) {
+    composerClearDraft('agent', state);
     $('#agentInput').value = '';
     $('#agentInput').style.height = 'auto';
   }
@@ -314,14 +362,23 @@ async function agentSend(options) {
   }
   let acc = '';
   const cards = [];
-  let activeTool = '';
+  let sawDone = false;
+  let sawError = false;
+  // 状态文案由明确的回合阶段驱动，不再用“多久没事件”猜工具参数。
+  // connecting：请求已发出；waiting：已收到 meta，等模型首包；
+  // thinking：已收到 reasoning；tool_args：已收到 tool_pending；
+  // tool_running：工具执行中；answer：已收到回答 token；ended：结束。
+  let turnPhase = 'connecting';
+  const setTurnPhase = (phase, text) => {
+    turnPhase = phase;
+    agentSetStatus(state, text || '');
+  };
   let lastEventAt = Date.now();
   const idleTimer = setInterval(() => {
     if (!state.abort) return;
-    if (activeTool) {
-      agentSetStatus(state, `正在调用 ${activeTool}…`);
-    } else if (Date.now() - lastEventAt > 1200) {
-      agentSetStatus(state, '模型正在生成工具调用参数…');
+    if (turnPhase !== 'connecting' && turnPhase !== 'waiting') return;
+    if (Date.now() - lastEventAt > 3000) {
+      agentSetStatus(state, '仍在等待模型响应…');
     }
   }, 400);
   try {
@@ -361,20 +418,25 @@ async function agentSend(options) {
         if (!ev) continue;
         const data = JSON.parse(ev[2]);
         lastEventAt = Date.now();
-        if (ev[1] === 'tool_pending' || ev[1] === 'tool') {
-          activeTool = data.name || activeTool;
-        } else if (ev[1] === 'tool_result') {
-          activeTool = '';
-        }
         const active = isActive();
         const stick = active ? agentAtBottom() : false;
+        if (ev[1] === 'retry') {
+          const attempt = Number(data.attempt) || 0;
+          const max = Number(data.max_retries) || 5;
+          const delay = Math.max(0, Math.round((Number(data.delay_ms) || 0) / 100) / 10);
+          setTurnPhase('waiting',
+            `模型请求失败，${delay}s 后重试 ${attempt}/${max}…`);
+          continue;
+        }
         if (ev[1] === 'meta') {
           const serverNames = Array.isArray(data.servers) ? data.servers : [];
           const label = serverNames.length
             ? serverNames.join('、')
             : (data.server || '无 MCP');
           out.meta.textContent = `${label} · ${data.tools} 个工具`;
-          if (active) agentSetStatus(state, `${label} · ${data.tools} 个工具`);
+          if (turnPhase === 'connecting' || turnPhase === 'waiting') {
+            setTurnPhase('waiting', '等待模型响应…');
+          }
           if (Array.isArray(data.tool_errors) && data.tool_errors.length) {
             toast('部分 MCP 服务器工具加载失败：' + data.tool_errors.join('；'));
           }
@@ -384,8 +446,13 @@ async function agentSend(options) {
         } else if (ev[1] === 'steer') {
           flushAgentAnswers(out);
           const pendingSteer = agentFindPendingSteer(out, data);
-          if (pendingSteer) agentMarkSteerDelivered(pendingSteer, data.ts || '');
-          else agentSteerStep(out, data.content || '', data.ts || '');
+          if (pendingSteer) {
+            agentMarkSteerDelivered(
+              pendingSteer, data.ts || '', data.id || '');
+          } else {
+            agentSteerStep(out, data.content || '', data.ts || '',
+              false, data.id || '');
+          }
           agentScrollIf(stick);
         } else if (ev[1] === 'context') {
           state.contextData = data;
@@ -394,13 +461,14 @@ async function agentSend(options) {
             updateAgentContextMeter();
           }
         } else if (ev[1] === 'reasoning') {
+          if (turnPhase !== 'thinking') setTurnPhase('thinking', '模型正在思考…');
           const think = agentEnsureThink(out);
           agentThinkText(think).textContent += data.text || '';
           agentUpdateThinkPreview(think);
           agentScrollIf(stick);
         } else if (ev[1] === 'tool_pending') {
           flushAgentAnswers(out);
-          if (active) agentSetStatus(state, `准备调用 ${data.name}…`);
+          setTurnPhase('tool_args', `准备调用 ${data.name || '工具'}…`);
           let card = agentFindToolCard(cards, data);
           if (!card) {
             card = agentToolCard(data.name, {}, out, '准备中…', data.index);
@@ -411,7 +479,7 @@ async function agentSend(options) {
           agentScrollIf(stick);
         } else if (ev[1] === 'tool') {
           flushAgentAnswers(out);
-          if (active) agentSetStatus(state, `正在调用 ${data.name}…`);
+          setTurnPhase('tool_running', `正在调用 ${data.name || '工具'}…`);
           let card = agentFindToolCard(cards, data);
           if (!card) {
             card = agentToolCard(data.name, data.arguments, out, '执行中…', data.index);
@@ -441,13 +509,12 @@ async function agentSend(options) {
               agentToolStatus(card, '完成');
             }
           }
-          if (active) {
-            agentSetStatus(state, data.is_error
-              ? `${data.name} 调用失败，继续生成…`
-              : `${data.name} 已完成，继续生成…`);
-          }
+          setTurnPhase('waiting', data.is_error
+            ? `${data.name} 调用失败，继续生成…`
+            : `${data.name} 已完成，继续生成…`);
           agentScrollIf(stick);
         } else if (ev[1] === 'token') {
+          if (turnPhase !== 'answer') setTurnPhase('answer', '');
           acc += data.text || '';
           const a = agentEnsureAnswer(out);
           a.raw += data.text || '';
@@ -456,6 +523,9 @@ async function agentSend(options) {
           if (active) updateAgentContextMeter(acc);
           agentScrollIf(stick);
         } else if (ev[1] === 'done') {
+          sawDone = true;
+          setTurnPhase('ended', '');
+          if (data.stopped) out.failed = 'stopped';
           acc = data.text || acc;
           const a = agentEnsureAnswer(out);
           if (data.text) a.raw = data.text;
@@ -470,6 +540,8 @@ async function agentSend(options) {
           }
           agentScrollIf(stick);
         } else if (ev[1] === 'error') {
+          sawError = true;
+          setTurnPhase('ended', '');
           out.failed = true;
           const a = agentEnsureAnswer(out);
           a.raw = '错误：' + (data.error || '未知错误');
@@ -477,6 +549,20 @@ async function agentSend(options) {
           agentScrollIf(stick);
         }
       }
+    }
+    if (!sawDone && !sawError) {
+      // reader 正常 EOF 但没有终态事件：不能显示成“未完成”，要明确提示连接中断。
+      out.failed = true;
+      const a = agentEnsureAnswer(out);
+      const notice = '连接中断：未收到完成事件';
+      a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
+      flushStreamMarkdown(a.body, a.raw);
+    } else if (sawDone && !sawError && !acc && !out.failed && !cards.length) {
+      // 正常 done 但没有任何文本或工具结果：按空响应处理，不显示“未完成”。
+      out.failed = true;
+      const a = agentEnsureAnswer(out);
+      a.raw = '模型未返回内容';
+      flushStreamMarkdown(a.body, a.raw);
     }
     if (isActive()) updateAgentContextMeter();
   } catch (e) {
@@ -499,6 +585,7 @@ async function agentSend(options) {
       }
     }
   } finally {
+    turnPhase = 'ended';
     clearInterval(idleTimer);
     clearInterval(turnTimer);
     out.turn.classList.remove('running');
@@ -749,29 +836,28 @@ function renderContextMeter(id, used, total, output, contextDefault, outputDefau
   box.appendChild(ctx);
   const cachePct = cacheHitPercent(cacheUsage);
   const cachePctSession = cacheHitPercent(sessionUsage);
-  const shownCache = cachePct !== null ? cachePct : cachePctSession;
-  if (shownCache !== null) {
-    box.appendChild(el('span', 'docksep'));
-    const cache = el('button', 'dockitem dockcache');
-    cache.type = 'button';
-    cache.title = '缓存命中率（本轮 / 会话）';
-    const text = shownCache >= 100 ? '100%' : shownCache.toFixed(1) + '%';
-    cache.innerHTML = `缓存命中 <b>${text}</b>`;
-    cache.onclick = () => openStatusDetail(kind, cache, 'cache');
-    box.appendChild(cache);
-  }
-  const usageHTML = [usageDockHTML('本轮', cacheUsage),
-                     usageDockHTML('会话', sessionUsage)]
-    .filter(Boolean).join(' · ');
-  if (usageHTML) {
-    box.appendChild(el('span', 'docksep'));
-    const usage = el('button', 'dockitem dockusage');
-    usage.type = 'button';
-    usage.title = '本轮 / 会话的输入 / 输出 token';
-    usage.innerHTML = usageHTML;
-    usage.onclick = () => openStatusDetail(kind, usage, 'usage');
-    box.appendChild(usage);
-  }
+  box.appendChild(el('span', 'docksep'));
+  const cache = el('button', 'dockitem dockcache');
+  cache.type = 'button';
+  cache.title = '缓存命中率（本轮 / 会话）';
+  // 和输入/输出 token 一样并列显示本轮与会话，避免只有一个数字时看不出统计范围。
+  const cacheText = pct => pct === null ? '—'
+    : (pct >= 100 ? '100%' : pct.toFixed(1) + '%');
+  cache.innerHTML = `缓存命中 本轮 <b>${cacheText(cachePct)}</b> · ` +
+                    `会话 <b>${cacheText(cachePctSession)}</b>`;
+  cache.onclick = () => openStatusDetail(kind, cache, 'cache');
+  box.appendChild(cache);
+
+  box.appendChild(el('span', 'docksep'));
+  const usage = el('button', 'dockitem dockusage');
+  usage.type = 'button';
+  usage.title = '本轮 / 会话的输入 / 输出 token';
+  // 三个指标固定渲染：没有本轮或会话数据时也保留占位。
+  usage.innerHTML = (usageDockHTML('本轮', cacheUsage) || '本轮 <b>—</b>') +
+                    ' · ' +
+                    (usageDockHTML('会话', sessionUsage) || '会话 <b>—</b>');
+  usage.onclick = () => openStatusDetail(kind, usage, 'usage');
+  box.appendChild(usage);
 }
 
 function updateChatContextMeter(extra) {

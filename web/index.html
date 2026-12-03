@@ -69,12 +69,17 @@
       <div class="chatmain">
         <div class="msgs" id="chatBox"></div>
         <div class="composer">
-          <textarea id="chatInput" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+          <div class="composer-edit">
+            <textarea id="chatInput" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+          </div>
           <div class="imagepreviews" id="chatImages"></div>
           <div class="filechips" id="chatFiles"></div>
           <div class="composerbar">
             <button id="btnChatPlus" class="btn-plus" type="button"
                     title="添加图片、文本文件或执行指令">＋</button>
+            <button id="chatComposerFullscreen" class="composer-expand" type="button"
+                    aria-label="全屏输入" aria-controls="chatInput" aria-expanded="false"
+                    title="全屏输入（Esc 退出）">⛶</button>
             <input id="chatImageInput" type="file" accept="image/*" multiple hidden>
             <input id="chatFileInput" type="file" accept=".txt,.md,text/plain,text/markdown"
                    multiple hidden>
@@ -291,13 +296,18 @@
         </div>
         <div class="composer">
           <div class="agent-queue-bar" id="agentQueueBar" hidden></div>
-          <textarea id="agentInput" rows="1"
-                    placeholder="输入任务，Enter 发送，Shift+Enter 换行；运行中 Enter 排队，Ctrl+Enter 插话"></textarea>
+          <div class="composer-edit">
+            <textarea id="agentInput" rows="1"
+                      placeholder="输入任务，Enter 发送，Shift+Enter 换行；运行中 Enter 排队，Ctrl+Enter 插话"></textarea>
+          </div>
           <div class="imagepreviews" id="agentImages"></div>
           <div class="filechips" id="agentFiles"></div>
           <div class="composerbar agent-bar">
             <button id="btnAgentPlus" class="btn-plus" type="button"
                     title="添加图片、文本文件或执行指令">＋</button>
+            <button id="agentComposerFullscreen" class="composer-expand" type="button"
+                    aria-label="全屏输入" aria-controls="agentInput" aria-expanded="false"
+                    title="全屏输入（Esc 退出）">⛶</button>
             <input id="agentImageInput" type="file" accept="image/*" multiple hidden>
             <input id="agentFileInput" type="file" accept=".txt,.md,text/plain,text/markdown"
                    multiple hidden>

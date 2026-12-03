@@ -16,6 +16,33 @@ import common
 import dsh_session_import
 
 from webui_state import *  # noqa: F401,F403
+
+
+def _write_json_atomic(path, data, indent=2):
+    """原子写 JSON：先写同目录临时文件并刷盘，再 os.replace。
+
+    Windows 更新/强制关机可能在写会话文件中间断电；直接覆盖会把
+    session JSON 截断。临时文件+replace 保证旧文件要么完整保留，要么
+    被完整的新文件替换。
+    """
+    if not path:
+        return False
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except (OSError, TypeError, ValueError):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
 def workspace_id(path=None):
     return hashlib.sha256(
         os.path.normcase(_canonical_path(path or ROOT)).encode("utf-8")
@@ -144,8 +171,8 @@ def load_workspace_registry():
 def save_workspace_registry(data):
     ensure_cache_dir()
     with SESSION_LOCK:
-        with open(WORKSPACE_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        if not _write_json_atomic(WORKSPACE_FILE, data, indent=2):
+            raise OSError(f"写入工作区注册表失败：{WORKSPACE_FILE}")
 
 
 def remember_last_session(sid, kind, workspace_id=""):
@@ -649,7 +676,7 @@ def _strip_ui_messages(messages):
         if not isinstance(msg, dict):
             continue
         item = {"role": msg.get("role"), "content": msg.get("content")}
-        for key in ("tool_calls", "tool_call_id", "name"):
+        for key in ("tool_calls", "tool_call_id", "name", "reasoning_content"):
             if key in msg:
                 item[key] = msg[key]
         clean.append(item)
@@ -963,8 +990,8 @@ def save_session(body):
     }
     path = _session_path(sid)
     with SESSION_LOCK:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        if not _write_json_atomic(path, data, indent=2):
+            raise OSError(f"写入会话失败：{path}")
     remember_last_session(sid, kind, wid)
     return data
 
@@ -1041,8 +1068,8 @@ def save_session_model_history(sid, messages, updates=None):
         if isinstance(updates, dict):
             data.update(updates)
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            if not _write_json_atomic(path, data, indent=2):
+                return False
             remember_last_session(
                 sid, data.get("kind") or "agent",
                 data.get("workspace_id") or "")
@@ -1084,6 +1111,8 @@ def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
         return True
     except (OSError, TypeError, ValueError):
@@ -1109,6 +1138,8 @@ def save_agent_started_calls(sid, started_call_ids):
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except (OSError, TypeError, ValueError):
         pass
@@ -1176,6 +1207,26 @@ def _messages_are_prefix(short, long):
     return True
 
 
+def agent_checkpoint_status(sid, session=None):
+    """返回进程/关机中断后遗留的 checkpoint 摘要；旧前缀/正常结束返回 None。"""
+    checkpoint = load_agent_checkpoint(sid or "")
+    if not checkpoint:
+        return None
+    messages = checkpoint.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    stored = (session or {}).get("model_history")
+    if isinstance(stored, list) and stored and _messages_are_prefix(
+            messages, stored):
+        return None
+    started = checkpoint.get("started_tool_calls")
+    return {
+        "saved_at": checkpoint.get("saved_at") or 0,
+        "messages": len(messages),
+        "started_tool_calls": len(started) if isinstance(started, list) else 0,
+    }
+
+
 def _session_public_meta(data):
     """保存/改名/移动接口只回传会话元数据，避免回传整段历史或 model_history。"""
     if not isinstance(data, dict):
@@ -1219,8 +1270,8 @@ def rename_session(sid, title):
         data["title"] = str(title or "").strip()[:80] or "新会话"
         data["updated_at"] = time.time()
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            if not _write_json_atomic(path, data, indent=2):
+                return None
         except OSError:
             return None
     return data
@@ -1242,8 +1293,8 @@ def move_session(sid, workspace_id):
     path = _session_path(sid)
     with SESSION_LOCK:
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            if not _write_json_atomic(path, data, indent=2):
+                return None
         except OSError:
             return None
         reg = load_workspace_registry()

@@ -87,6 +87,8 @@ function chatEnsureState(id) {
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
+      draftText: '', draftCaretStart: 0, draftCaretEnd: 0, draftScrollTop: 0,
+      imagePending: 0, filePending: 0,
       lazyArmed: false, lastScrollTop: 0, programmaticScroll: false,
     };
     CHAT_STATES.set(id, state);
@@ -155,6 +157,8 @@ function chatApplyStateOptions(state) {
 
 function chatShowState(state) {
   if (!state) return;
+  composerFlush('chat');
+  exitComposerFullscreen('chat');
   CURRENT_CHAT_SESSION = state.id;
   try { localStorage.setItem('dlqq-chat-session', state.id); } catch (e) {}
   const meta = SESSIONS.find(s => s.id === state.id);
@@ -172,6 +176,7 @@ function chatShowState(state) {
   updateChatContextMeter();
   renderImagePreviews('chat');
   renderFileChips('chat');
+  composerActivate('chat', state);
   const box = $('#chatBox');
   box.scrollTop = box.scrollHeight;
   renderChatSessions();
@@ -530,6 +535,8 @@ async function send() {
   state.contextData = null;
   state.usage = null;
   chatSyncState(state);
+  exitComposerFullscreen('chat');
+  composerClearDraft('chat', state);
   $('#chatInput').value = '';
   $('#chatInput').style.height = 'auto';
   const userContent = userMessageContent(text, 'chat');
@@ -554,6 +561,8 @@ async function send() {
   const sid = state.id;
   const isActive = () => CURRENT_CHAT_SESSION === sid;
   let acc = '';
+  let sawDone = false;
+  let sawError = false;
   try {
     // 本地字符级模型只接收当前一句；附件路径已经拼进 userContent，必须一起给它。
     const localText = typeof userContent === 'string' ? userContent : text;
@@ -606,6 +615,7 @@ async function send() {
           if (active) updateChatContextMeter(acc);
           chatScrollIf(stick);
         } else if (ev[1] === 'done') {
+          sawDone = true;
           acc = data.text || acc;
           body.dataset.raw = acc;
           if (data.reasoning && think && !think.pre.textContent) {
@@ -623,10 +633,23 @@ async function send() {
           }
           chatScrollIf(stick);
         } else if (ev[1] === 'error') {
-          body.textContent = '错误：' + data.error;
+          sawError = true;
+          const notice = '错误：' + (data.error || '未知错误');
+          acc = acc ? acc + '\n\n' + notice : notice;
+          body.dataset.raw = acc;
+          flushStreamMarkdown(body, acc);
           chatScrollIf(stick);
         }
       }
+    }
+    if (!sawDone && !sawError) {
+      acc += (acc ? '\n\n' : '') + '连接中断：未收到完成事件';
+      body.dataset.raw = acc;
+      flushStreamMarkdown(body, acc);
+    } else if (sawDone && !sawError && !acc) {
+      acc = '模型未返回内容';
+      body.dataset.raw = acc;
+      flushStreamMarkdown(body, acc);
     }
     if (acc) state.history.push({ role: 'assistant', content: acc, ts: nowStamp() });
     state.historyTotal = Math.max(state.historyTotal,
@@ -666,8 +689,8 @@ $('#chatInput').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $('#chatInput').addEventListener('input', e => {
-  e.target.style.height = 'auto';
-  e.target.style.height = Math.min(e.target.scrollHeight, 150) + 'px';
+  composerAutoGrow('chat');
+  composerNoteInput('chat');
 });
 emptyHint();
 initConversationRails();

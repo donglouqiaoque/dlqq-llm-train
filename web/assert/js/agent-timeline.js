@@ -52,8 +52,11 @@ function agentInjectCard(item) {
   let mark = '📥';
   let label = '上下文注入 · ' + (item.label || item.kind || '上下文');
   if (compaction) {
-    mark = '🗜️';
-    label = '上下文压缩';
+    const mode = item.mode || 'summary';
+    mark = mode === 'prune' ? '✂️' : '🗜️';
+    label = mode === 'prune' ? '工具结果裁剪'
+      : mode === 'trim' ? '历史裁剪'
+        : '上下文压缩';
   } else if (item.kind === 'system_prompt') {
     mark = '📄';
     label = '上下文注入 · 系统提示词';
@@ -67,9 +70,14 @@ function agentInjectCard(item) {
   filter.appendChild(el('span', 'agent-step-icon', mark));
   filter.appendChild(el('span', 'agent-step-label', label));
   if (compaction) {
-    const counts = item.items
-      ? `已压缩 ${item.items} 项` + (item.tokens ? ` · 约 ${usageTokenLabel(item.tokens)}` : '')
-      : '模型上下文 checkpoint';
+    const mode = item.mode || 'summary';
+    const counts = mode === 'summary'
+      ? (item.items
+          ? `已压缩 ${item.items} 项` + (item.tokens ? ` · 约 ${usageTokenLabel(item.tokens)}` : '')
+          : '模型上下文 checkpoint')
+      : (mode === 'prune'
+          ? (item.pruned_items ? `已裁剪 ${item.pruned_items} 项` : '仅裁剪工具结果')
+          : '未生成摘要');
     filter.appendChild(el('span', 'agent-inject-tag', counts));
   } else {
     filter.appendChild(el('span', 'agent-inject-tag',
@@ -105,12 +113,34 @@ function agentRenderInjections(out, items) {
   });
 }
 
-function agentSteerStep(out, content, ts, pending) {
+function agentRequestId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return 'steer-' + Date.now().toString(36) + '-' +
+    Math.random().toString(36).slice(2, 10);
+}
+
+function agentPendingHost(out) {
+  if (!out) return null;
+  if (!out.pendingBox) {
+    out.pendingBox = el('div', 'agent-pending-steers');
+    // pending 插话放在当前回答 flow 之后，不进入 answer flow，避免
+    // agentEnsureAnswer() 把插话当成 segment 边界。
+    if (out.turn) out.turn.appendChild(out.pendingBox);
+    else out.flow.appendChild(out.pendingBox);
+  }
+  return out.pendingBox;
+}
+
+function agentSteerStep(out, content, ts, pending, requestId) {
   if (!out || !out.flow) return null;
   const wrap = el('div', 'agent-step agent-steer-step' + (pending ? ' pending' : ''));
   const stamp = ts || nowStamp();
   wrap.dataset.ts = stamp;
+  if (requestId) wrap.dataset.requestId = requestId;
   wrap._content = content;
+  wrap._out = out;
   const head = el('div', 'agent-steer-head');
   head.appendChild(el('span', 'agent-steer-label', '插话'));
   const status = el('span', 'agent-steer-status',
@@ -123,13 +153,15 @@ function agentSteerStep(out, content, ts, pending) {
   appendMessageImages(body, parts.images);
   wrap.appendChild(body);
   wrap.appendChild(el('div', 'agent-steer-time', stamp));
-  out.flow.appendChild(wrap);
+  const host = pending ? agentPendingHost(out) : out.flow;
+  host.appendChild(wrap);
   return wrap;
 }
 
-function agentMarkSteerDelivered(wrap, ts) {
+function agentMarkSteerDelivered(wrap, ts, requestId) {
   if (!wrap) return;
   wrap.classList.remove('pending');
+  if (requestId) wrap.dataset.requestId = requestId;
   if (ts) {
     wrap.dataset.ts = ts;
     const time = wrap.querySelector('.agent-steer-time');
@@ -137,11 +169,22 @@ function agentMarkSteerDelivered(wrap, ts) {
   }
   const status = wrap.querySelector('.agent-steer-status');
   if (status) status.textContent = '已注入';
+  // claim 后把插话移入真实 transcript 末尾，后续 token 才会从插话下面开始。
+  const out = wrap._out;
+  if (out && out.flow && wrap.parentNode !== out.flow) {
+    out.flow.appendChild(wrap);
+  }
 }
 
 function agentFindPendingSteer(out, data) {
   if (!out || !out.flow) return null;
-  const bubbles = [...out.flow.querySelectorAll('.agent-steer-step.pending')];
+  const host = out.turn || out.flow;
+  const bubbles = [...host.querySelectorAll('.agent-steer-step.pending')];
+  const id = String(data.id || '');
+  if (id) {
+    const byId = bubbles.find(wrap => wrap.dataset.requestId === id);
+    if (byId) return byId;
+  }
   const ts = String(data.ts || '');
   const content = data.content;
   return bubbles.find(wrap => (ts && wrap.dataset.ts === ts) ||
@@ -363,6 +406,9 @@ function agentEnsureState(id) {
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
+      draftText: '', draftCaretStart: 0, draftCaretEnd: 0, draftScrollTop: 0,
+      imagePending: 0, filePending: 0,
+      interrupted: null,
       queue: [],
       lazyArmed: false, lastScrollTop: 0, programmaticScroll: false,
     };
@@ -400,6 +446,36 @@ function agentSetStatus(state, text) {
     out.status.textContent = state.status;
     out.status.title = state.status;
   }
+}
+
+function agentClearInterruptedNotice(state) {
+  if (!state || !state.root) return;
+  state.root.querySelectorAll('.agent-interrupted').forEach(node => node.remove());
+}
+
+function agentRenderInterruptedNotice(state) {
+  if (!state || !state.interrupted || !state.root) return;
+  agentClearInterruptedNotice(state);
+  const info = state.interrupted;
+  const box = el('div', 'agent-interrupted');
+  const text = (info.started_tool_calls
+    ? `上次运行被中断，已保存到步骤边界（${info.started_tool_calls} 个工具调用可能未完成）。`
+    : '上次运行被中断，已保存到步骤边界。') +
+    '可以继续发送消息，未完成的工具结果会按“结果未知”处理。';
+  box.appendChild(el('span', 'agent-interrupted-text', text));
+  const cont = el('button', 'agent-continue', '继续执行');
+  cont.type = 'button';
+  cont.title = '用新的 Agent 轮次继续未完成任务';
+  cont.onclick = () => {
+    state.interrupted = null;
+    agentClearInterruptedNotice(state);
+    if (state.running || state.starting) return;
+    agentSend({
+      continueText: '继续执行未完成的任务。如果任务已经完成，请明确说明已完成，不要重复调用工具。',
+    });
+  };
+  box.appendChild(cont);
+  state.root.appendChild(box);
 }
 
 function agentRefreshControls(state) {
@@ -474,8 +550,17 @@ function renderAgentQueue(state) {
       steer.type = 'button';
       steer.title = '把这条排队消息插话到当前运行轮次';
       steer.onclick = async () => {
-        const ok = await agentPostSteer(state, item.content, item.ts);
-        if (!ok) return toast('当前轮次已结束，稍后作为普通消息发送');
+        const requestId = agentRequestId();
+        const pending = state.turnOut
+          ? agentSteerStep(state.turnOut, item.content, item.ts, true, requestId)
+          : null;
+        const posted = await agentPostSteer(
+          state, item.content, item.ts, requestId);
+        if (!posted || !posted.accepted) {
+          // 只有仍是 pending 时才移除；不要误删已经由 SSE claim 的节点。
+          if (pending && pending.classList.contains('pending')) pending.remove();
+          return toast('当前轮次已结束，稍后作为普通消息发送');
+        }
         items.splice(index, 1);
         renderAgentQueue(state);
         toast('已插话，将在当前步骤结束后注入');
@@ -486,18 +571,20 @@ function renderAgentQueue(state) {
   });
 }
 
-async function agentPostSteer(state, content, ts) {
-  if (!state || !state.id) return false;
+async function agentPostSteer(state, content, ts, requestId) {
+  if (!state || !state.id) return null;
   try {
     const resp = await fetch(`/api/agent/inbox?t=${TOKEN}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: state.id, content, ts: ts || nowStamp() }),
+      body: JSON.stringify({
+        session_id: state.id, content, ts: ts || nowStamp(),
+        request_id: requestId || '',
+      }),
     });
-    if (!resp.ok) return false;
-    const data = await resp.json();
-    return !!data.accepted;
+    if (!resp.ok) return null;
+    return await resp.json();
   } catch (e) {
-    return false;
+    return null;
   }
 }
 
@@ -654,6 +741,8 @@ async function saveAgentState(state) {
 
 function agentShowState(state) {
   if (!state) return;
+  composerFlush('agent');
+  exitComposerFullscreen('agent');
   CURRENT_AGENT_SESSION = state.id;
   try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
   if (state.workspaceId) CURRENT_AGENT_WORKSPACE = state.workspaceId;
@@ -672,6 +761,8 @@ function agentShowState(state) {
   updateAgentContextMeter();
   renderImagePreviews('agent');
   renderFileChips('agent');
+  composerActivate('agent', state);
+  agentRenderInterruptedNotice(state);
   renderAgentMcpButton();
   const box = $('#agentBox');
   box.scrollTop = box.scrollHeight;
@@ -799,8 +890,19 @@ async function loadAgentTools(serverId) {
 }
 
 function updateAgentThinking() {
-  AGENT_CONTEXT_DATA = null;
-  AGENT_USAGE = null;
+  // 配置加载/模型切换不能清空当前会话的上下文与 usage 快照；
+  // 从当前 state 恢复后再渲染，避免状态栏数据无故消失。
+  const state = CURRENT_AGENT_SESSION
+    ? AGENT_STATES.get(CURRENT_AGENT_SESSION) : null;
+  if (state) {
+    AGENT_CONTEXT_DATA = state.contextData;
+    AGENT_USAGE = state.usage;
+    AGENT_SESSION_USAGE = state.sessionUsage;
+  } else {
+    AGENT_CONTEXT_DATA = null;
+    AGENT_USAGE = null;
+    AGENT_SESSION_USAGE = null;
+  }
   const sel = $('#agentThinking');
   if (!sel) return;
   const m = AGENT_MODELS.find(x => x.name === $('#agentModel').value);

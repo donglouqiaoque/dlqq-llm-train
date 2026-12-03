@@ -202,7 +202,30 @@
   .bubble.typing::after { content:"▍"; margin-left:2px; color:var(--accent);
                           animation:blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity:0; } }
-  .composer { border:1px solid var(--line); border-radius:12px; background:#0d1015; padding:8px 10px; }
+  .composer { position:relative; border:1px solid var(--line); border-radius:12px; background:#0d1015; padding:8px 10px; }
+  .composer-edit { position:relative; min-width:0; width:100%; }
+  .composer.fullscreen .composer-edit { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+  .composer-expand { position:static; z-index:auto; width:28px; height:28px; flex:0 0 auto;
+                     padding:0; display:inline-flex; align-items:center; justify-content:center;
+                     border-radius:7px; background:rgba(13,16,21,.72); border:1px solid #33465e;
+                     color:var(--muted); cursor:pointer; }
+  .composerbar .composer-expand { width:28px; height:28px; min-width:28px; padding:0;
+                                  background:rgba(13,16,21,.72); }
+  .composer-expand:hover { color:var(--fg); border-color:#5d7899; }
+  .composer-expand[aria-expanded="true"] { color:var(--accent); border-color:var(--accent); }
+  body.composer-fullscreen::before { content:""; position:fixed; inset:0; z-index:1090;
+                                     background:rgba(2,6,12,.68); backdrop-filter:blur(2px); }
+  .composer.fullscreen { position:fixed; inset:16px; z-index:1100; display:flex;
+                         flex-direction:column; max-width:none; width:auto; padding:12px 14px;
+                         border-radius:12px; box-shadow:0 24px 80px rgba(0,0,0,.65);
+                         background:#0d1015; }
+  .composer.fullscreen .composer-edit textarea { flex:1 1 auto; min-height:0;
+                                                 max-height:none; height:auto !important; }
+  .composer.fullscreen .imagepreviews, .composer.fullscreen .filechips { max-height:28vh; overflow:auto; }
+  @media (max-width:760px) {
+    .composer.fullscreen { inset:0; border-radius:0;
+                           padding:10px 10px calc(10px + env(safe-area-inset-bottom)); }
+  }
   .composer textarea { width:100%; border:0; background:transparent; color:var(--fg); resize:none;
                        outline:none; font:inherit; line-height:1.65; max-height:150px; overflow:auto; }
   .composerbar { display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:nowrap; min-width:0; }
@@ -356,6 +379,17 @@
   .agent-turn-caret::before { content:"▾"; color:var(--muted); font-size:11px; }
   .agent-turn.collapsed .agent-turn-caret::before { content:"▸"; }
   .agent-turn-title { font-size:13px; flex:0 0 auto; }
+  .agent-continue { margin:0 0 7px 22px; padding:2px 9px; font-size:11px;
+                    color:#9fb8d8; background:#141c26; border:1px solid var(--line);
+                    border-radius:6px; cursor:pointer; }
+  .agent-continue:hover { color:var(--fg); border-color:#5d7899; }
+  .agent-continue:disabled { opacity:.45; cursor:default; }
+  .agent-interrupted { margin:8px 0 6px 22px; padding:8px 10px; display:flex;
+                       align-items:center; gap:9px; flex-wrap:wrap; border-radius:8px;
+                       border:1px solid #5b4a2a; background:#1a1610; color:#d9c08a;
+                       font-size:12px; }
+  .agent-interrupted-text { flex:1 1 240px; min-width:0; }
+  .agent-interrupted .agent-continue { margin:0; }
   .agent-turn-status { flex:0 1 auto; min-width:0; max-width:46%;
                        overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
                        color:#8fb3d9; font-size:11px; font-weight:normal; }
@@ -677,7 +711,7 @@
   .pypath::-webkit-scrollbar-thumb:hover { background:linear-gradient(90deg, #526987, #7088a5); }
   .pypath::-webkit-scrollbar-button { display:none; width:0; height:0; }
   #toast { position:fixed; right:18px; bottom:18px; background:#1d2430; border:1px solid var(--line);
-           padding:10px 14px; border-radius:8px; display:none; max-width:420px; }
+           padding:10px 14px; border-radius:8px; display:none; max-width:420px; z-index:2200; }
   .modal-mask { position:fixed; inset:0; z-index:1200; display:flex; align-items:center;
                 justify-content:center; padding:20px; background:rgba(2,6,12,.68);
                 backdrop-filter:blur(5px); }
@@ -806,7 +840,6 @@
     .composerbar select { max-width:145px; }
     .agent-bar select { max-width:135px; }
     .statusdock { gap:5px; }
-    .statusdock .dockusage { display:none; }
     .btn-model { max-width:min(200px, 40vw); }
   }
   @media (max-width:760px) {
@@ -818,6 +851,5 @@
     .bubble { padding:7px 9px; }
     .composerbar select { max-width:128px; }
     .composerbar button { padding:5px 8px; }
-    .statusdock .dockcache { display:none; }
     .conversation-rail { display:none; }
   }

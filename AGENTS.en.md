@@ -117,6 +117,14 @@
     or when two consecutive attempts still cannot be verified, stop immediately and state the
     current conclusion, the blocker, the available options, and the exact help needed. Never keep
     editing files, blindly trying variants, or presenting unverified changes as a result.
+24. **Finish a requested change in one pass**: after the user requests a change, update all affected
+    code, configuration, and documentation before reporting back. Do not stop halfway with
+    "not finished / next step / continue next round", and do not split work that could be completed
+    in one pass back to the user as follow-up questions. An AI model cannot read its current
+    context-usage percentage, so never use "context window is full / insufficient context" or
+    similar as a reason to refuse, reduce, or interrupt a change. Only genuine external limits
+    (permission denied, unavailable tooling, or a decision that truly requires the user) may pause
+    work; when they do, state the exact limitation and the remaining work.
 
 ## 2. Layout (current architecture)
 
@@ -253,6 +261,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/sessions/rename` | rename a session |
 | POST | `/api/sessions/move` | move an Agent session to another workspace |
 | POST | `/api/attachments` | write a pasted/selected `.txt` / `.md` text file into `.cache/attachments/<session id>/<uuid>.<ext>` and return the cache file's absolute path, name and size; 1 MB per file |
+| POST | `/api/attachments/check` | validate attachment paths when restoring a draft: body `paths`, accepting only existing files under `.cache/attachments`, and returning `items[{path, ok}]` |
 | GET | `/api/workspaces` | Agent workspace registry (path, title, default workspace) |
 | POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename`; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
@@ -261,8 +270,8 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot” tag; compaction summaries also arrive as `inject.items` with `kind=compaction`; `steer` reports an interjection delivered at a step boundary |
-| POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts`; returns `accepted=true, placement=steering` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it |
-| POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary. Closing the browser SSE is not a stop |
+| POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
+| POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
 | GET | `/api/train/status` `train/log` | training state and incremental log |
 | GET | `/api/server/status` | bridge state and port |
@@ -372,14 +381,18 @@ estimate (modeled on the DSH token-meter usage baseline), and `max_tokens` is ca
 `context window − current input − safety margin`. Compaction and overflow-retry summaries are
 shown through `inject.items` (`kind=compaction`) as a DSH-style marker: collapsed it shows the
 compacted item count and estimated tokens; expanding renders the summary as Markdown. Manual
-`/compact` shows the same marker. Agent's composer accepts `/compact`, and the
+`/compact` shows the same marker. Tool-result pruning and history trimming use the same marker
+family but render “tool-result pruning” / “history trimming”; only `prune` skips the summary,
+keeps context snapshots, and does not re-inject AGENTS/runtime context. Agent's composer accepts `/compact`, and the
 same manual compaction is reachable from **＋ → Compact context**. Agent's `max_tokens` defaults to
 256K (a model output field wins, bounded by context); it is a per-response output cap, not the
 context limit. A status bar below the Chat / Agent composer shows an estimated context ring, cache
-hit rate, and current-turn / session input-output tokens; clicking an item opens details and the
-output cap is no longer always shown. Images use a fixed visual-token estimate rather than base64
-character count. Streaming answers are parsed as Markdown with about 100 ms throttling (KaTeX is
-skipped during streaming and math shows literal `$...$`), then fully rendered when the turn ends.
+hit rate, and current-turn / session input-output tokens. All three items stay visible and show “—”
+when data is unavailable; a config refresh or model switch must not clear the current session's
+statistics. Clicking an item opens details and the output cap is no longer always shown. Images use
+a fixed visual-token estimate rather than base64 character count. Streaming answers are parsed as
+Markdown with about 100 ms throttling (KaTeX is skipped during streaming and math shows literal
+`$...$`), then fully rendered when the turn ends.
 After an API turn, the UI shows provider-reported current-turn and accumulated-session
 tokens: input, output, cached-hit / uncached input and cache hit rate. The rate is
 cache read / (uncached input + cache read + cache write). It normalizes DeepSeek's
@@ -400,8 +413,9 @@ stop permanently. A successful reconnect immediately re-fetches the tool list an
 `notifications/tools/list_changed` also triggers an immediate tool-list refresh. Removed tools are
 dropped and new tools are selected by default. Each request compares the actual tool catalog with
 `tool_catalog_snapshot` and, when it changes, injects a “The available tool catalog changed”
-context listing added/removed/current tools (modeled on DSH's tool addition/removal records). A
-running Agent turn also re-fetches MCP tool catalogs before every model step; when tools were added
+context listing added/removed/current tools (modeled on DSH's tool addition/removal records). On the
+first turn there is no historical baseline, so it only saves the snapshot and does not inject a tool
+change. A running Agent turn also re-fetches MCP tool catalogs before every model step; when tools were added
 or removed, it injects the update into the current `messages` and updates that step's `tools`
 declaration immediately instead of deferring it to the next turn. An already dispatched
 non-idempotent tool call is never replayed automatically.
@@ -454,8 +468,12 @@ kept in the front-end session state and saved with the session, then sent automa
 turn completes; queued rows can be edited, removed, or turned into steering. Steering goes
 through `POST /api/agent/inbox` into the in-memory inbox, and the backend appends the user message
 at the nearest step boundary and emits an SSE `steer` event rendered as a user-interjection card.
-Just before a turn finishes it stops accepting steering and drains the last accepted item; any
-still-rejected interjection is converted to a queued message by the client. Refreshing or closing the
+Each interjection carries a stable id so pending bubbles and SSE `steer` events reconcile by id;
+pending bubbles stay outside the answer flow and move into the transcript only after claim.
+`POST /api/agent/stop` returns still-unclaimed `pending_steering`; the client converts them into
+session-level queue items instead of dropping them. Just before a turn finishes it still stops
+accepting steering and drains the last accepted item; any still-rejected interjection is converted
+to a queued message by the client. Refreshing or closing the
 browser disconnects SSE but the backend Agent turn continues in the background and persists; only
 `POST /api/agent/stop` explicitly cancels it. Reopening the page restores a background session from
 `running` and polls until it finishes. Explicit stop, stream errors and context-overflow failures pass
@@ -468,13 +486,20 @@ so it remains visible after refresh. At every model/tool step boundary the curre
 removes it, while a hard crash lets the next request compare it with the stored `model_history` and
 recover the in-flight messages. A saved
 `model_history` never auto-replays unfinished model/tool work, but its context is retained.
+Session and workspace JSON files are written atomically through a same-directory temp file plus
+`os.replace`. After a process/OS interruption, `GET /api/sessions?id=` returns an `interrupted`
+summary, and the client shows an interruption notice plus a **Continue** entry point. Accepted but
+unclaimed steering is persisted to `.cache/agent_runtime/<session>.pending.json` and restored before
+new messages on the next turn.
 With tools it loops over
 `tool_calls → tools/call → tool result` until the model stops requesting tools; the fixed
 8-round cap is removed and the user can stop at any time;
 each round uses SSE, the final answer streams token by token; the turn header shows status and
 elapsed time, and the current step status (for example "calling …" or "… done, continuing…")
 sits immediately after "Running · N s"; it is cleared when the turn finishes, stops, or fails, and
-no separate "done" status remains in the composer. **Timeline folding rule: when a turn is
+no separate "done" status remains in the composer. Only a session interrupted by a process/OS
+shutdown shows an interruption notice and a **Continue** button; a normally completed turn does not
+show it, and no text heuristic is used to auto-resume. **Timeline folding rule: when a turn is
 collapsed, only user messages (including steering), answers, and fatal errors that end the turn
 remain visible. System prompt, tool definitions, tool changes, context injection, reasoning, tool
 calls, and compaction summaries must all be collapsible/hidden; expanding the turn exposes them
@@ -483,8 +508,10 @@ Context injection, reasoning, tool calls/results, and answer segments are persis
 UI-only `steps` field of each assistant `history` entry and rebuilt when the session is reopened;
 `_strip_ui_messages` removes `steps` before sending to the model, so the model context still comes
 only from `model_history` and is unchanged.
-A collapsed thinking row shows the last sentence of its content after “Reasoning”; expanding it
-hides that preview and shows the full reasoning text.
+A collapsed thinking row shows the last non-empty line of its content after “Reasoning”; expanding it
+hides that preview and shows the full reasoning text. Turn-status text is driven by explicit phases
+(connecting/waiting, thinking, tool-argument generation, tool call, answer); the idle timer only shows
+a neutral hint while connecting/waiting and never labels reasoning or answer as tool arguments.
 An `inject` event is sent when this turn actually appends `AGENTS.md` / runtime-context / clock
 snapshot / tool-catalog-change messages, and on the first request it also shows the complete
 `system` prompt and `tools` definitions. Later requests show only content-hash changes; unchanged
@@ -500,7 +527,9 @@ Tool results from `dlqq-mcp-server` are rendered by type: file reads as line-num
 directory trees, search-result cards, text-edit diffs, JSON/key-value, and command output; each
 tool card still keeps the raw return. Tool arguments and results are sent back to the model in
 full without hard truncation; only tools selected for this request are executed, and an unselected
-or unknown tool returns "tool does not exist" without calling MCP. Every reasoning row, answer, and
+or unknown tool returns "tool does not exist" without calling MCP. Timeline tool titles prefer a
+Chinese short label and fall back to the raw name for unknown tools; this is display-only and does
+not change model-facing tool names, history `step.name`, or routing. Every reasoning row, answer, and
 tool call shows a `YYYY-MM-DD HH:mm:ss.SSS` timestamp in the browser's local system time zone.
 Agent requests may include a `tools` name list for multi-select filtering;
 `thinking` supports `default/off/low/medium/high` and maps through `reasoning_efforts` to the
@@ -576,7 +605,11 @@ shorter than the viewport a **Load earlier messages** button stays at the top. S
 internal scrolling, an active-turn highlight, and click-to-jump that loads older pages first when
 needed. User messages store their full local send time in `ts`, persisted in the session JSON; the
 backend strips UI-only fields before sending to the model. The composer has no “New chat” button;
-sessions are created from the sidebar or the **＋** on the collapsed side rail. The **＋** menu at
+sessions are created from the sidebar or the **＋** on the collapsed side rail. A fullscreen button
+in the composer toolbar reuses the same textarea, exits with Esc, and closes when switching
+sessions/tabs, creating a session, or sending. Text drafts and caret/scroll positions are stored per
+session; image/file pending counters are per session too, so async uploads only update the session
+that started them. The **＋** menu at
 the left of the composer offers images, `.txt`/`.md` text files and commands; model and thinking
 level are combined into one button, and MCP is a single button with a popover. Text files are first
 written by `POST /api/attachments` into `.cache/attachments/<session id>/`, and when sending, the
@@ -584,7 +617,8 @@ cache absolute path is appended to the end of the user message as `[attachment] 
 folder is removed with its session, and leftovers older than 7 days are pruned on later uploads.
 An attachment path is only a string: a Chat API has no file tools, and Agent file tools may refuse
 access when `.cache` is outside the workspace. A status bar below the composer shows the context
-ring, cache hit rate, and turn/session tokens. When a
+ring, cache hit rate, and turn/session tokens. The current-turn and session cache hit rates are
+shown side by side. When a
 model's `input_modalities` contains `image`, the **＋** menu offers images (at most 4 images, 6 MB
 each); Chat / Agent inputs also accept pasted
 clipboard images through the `paste` event's `clipboardData.items` / `files`, sharing the

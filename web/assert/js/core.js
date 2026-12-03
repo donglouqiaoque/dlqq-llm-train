@@ -307,6 +307,9 @@ function persistActiveTab(tab) {
 function activateTab(tab, options) {
   options = options || {};
   if (!TAB_IDS.has(tab)) tab = 'train';
+  if (COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind !== tab) {
+    exitComposerFullscreen();
+  }
   const b = document.querySelector(`nav button[data-tab="${tab}"]`);
   if (!b) return;
   document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
