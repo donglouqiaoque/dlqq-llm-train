@@ -574,19 +574,33 @@ function agentEnsureMcpState(state) {
         tools: Array.isArray(state.tools) ? state.tools.slice() : [],
         initialized: true,
       };
-    } else if (state.mcpEnabled !== false) {
-      // 新会话默认只启用第一台服务器，避免一次把所有服务器的工具都塞进上下文。
-      const first = AGENT_SERVERS[0].id;
-      const cached = agentServerToolNames(first);
-      state.mcpServers[first] = {
-        enabled: true,
-        tools: cached,
-        // 启动检测已经有工具缓存时立即显示正确数量，不必等点击 MCP 面板再加载。
-        initialized: cached.length > 0,
-      };
+    } else {
+      // 新会话默认启用全部已配置服务器；每台服务器的工具首次加载后默认全选。
+      // 之前只启用第一台，用户看到的“默认全开”和实际状态不一致。
+      const enabledDefault = state.mcpEnabled !== false;
+      AGENT_SERVERS.forEach(server => {
+        const cached = agentServerToolNames(server.id);
+        state.mcpServers[server.id] = {
+          enabled: enabledDefault,
+          tools: cached,
+          initialized: cached.length > 0,
+        };
+      });
     }
   }
   return state.mcpServers;
+}
+
+function agentEnableAllMcpServers(state) {
+  const mcp = agentEnsureMcpState(state);
+  AGENT_SERVERS.forEach(server => {
+    let entry = mcp[server.id];
+    if (!entry) {
+      entry = { enabled: true, tools: [], initialized: false };
+      mcp[server.id] = entry;
+    }
+    entry.enabled = true;
+  });
 }
 
 function agentMcpEnabledServers(state) {

@@ -186,13 +186,13 @@ def resolve_python(root, config_name=""):
 
     解释器固定为 <root>\\.runtime\\python\\python.exe，不再读取
     properties 的 python=，也不回退到 PATH；缺失时由 WebUI 提示用户
-    运行 .runtime\\make_python_env.bat 重建。
+    运行 script\\make_runtime\\make_runtime_env.ps1 重建。
     """
     exe = os.path.join(root, ".runtime", "python", "python.exe")
     if os.path.isfile(exe):
         return exe, "project"
     return None, ("找不到项目内置 Python："
-                  f"{exe}；请先运行 .runtime\\make_python_env.bat 重建")
+                  f"{exe}；请先运行 script\\make_runtime\\make_runtime_env.ps1 重建")
 
 
 def hide_dir(path):

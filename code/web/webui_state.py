@@ -14,9 +14,18 @@ import common
 ROOT = common.find_root()
 WEB_DIR = os.path.join(ROOT, "web")
 LOGO_PATH = os.path.join(ROOT, ".runtime", "logo.ico")
+LOGO_PNG_PATH = os.path.join(ROOT, ".runtime", "logo.png")
 CACHE_DIR = os.path.join(ROOT, ".cache")
 DEFAULT_WORKSPACE_DIR = os.path.join(ROOT, ".runtime", "default_workspace")
 LOG_DIR = os.path.join(CACHE_DIR, "train-logs")
+# 每个页面一个独立日志环境，禁止把所有页面的日志平铺在一个目录里再按名字猜。
+TRAIN_LOG_DIR = os.path.join(LOG_DIR, "train")
+ENV_LOG_DIR = os.path.join(LOG_DIR, "env")
+SERVER_LOG_DIR = os.path.join(LOG_DIR, "server")
+CHAT_LOG_DIR = os.path.join(LOG_DIR, "chat")
+SIGN_LOG_DIR = os.path.join(LOG_DIR, "sign")
+LOG_SUBDIRS = (TRAIN_LOG_DIR, ENV_LOG_DIR, SERVER_LOG_DIR, CHAT_LOG_DIR,
+               SIGN_LOG_DIR)
 OLLAMA_URL_FILE = os.path.join(CACHE_DIR, "ollama_url.txt")
 MCP_CONFIG_FILE = os.path.join(CACHE_DIR, "mcp_servers.json")
 MCP_STATUS_FILE = os.path.join(CACHE_DIR, "mcp_status.json")

@@ -6,9 +6,15 @@ r"""给项目内置 Python 安装训练 / 对话依赖。
 """
 import argparse
 import importlib.util
+import os
 import re
 import subprocess
 import sys
+
+# pip 的 rich 进度条在管道输出下默认不刷新；强制启用交互式输出，
+# 让 xterm 能收到原生进度条。NO_COLOR 会压制该行为，这里一并清掉。
+os.environ.pop("NO_COLOR", None)
+os.environ["FORCE_COLOR"] = "1"
 
 for _s in ("stdout", "stderr"):
     try:
@@ -43,7 +49,7 @@ def ensure_pip():
         return 0
     print("[环境] 未找到 pip，使用 ensurepip 初始化", flush=True)
     if importlib.util.find_spec("ensurepip") is None:
-        print("[错误] 项目 Python 缺少 ensurepip，请先运行 .runtime\\make_python_env.bat 重建",
+        print("[错误] 项目 Python 缺少 ensurepip，请先运行 script\\make_runtime\\make_runtime_env.ps1 重建",
               flush=True)
         return 1
     return run([sys.executable, "-m", "ensurepip", "--upgrade"])
@@ -93,6 +99,9 @@ def main():
     index = (a.torch_index or "auto").strip()
     if index in TORCH_INDEX:
         index = TORCH_INDEX[index]
+    elif re.fullmatch(r"cu\d+", index):
+        # 任意 CUDA 版本都按 PyTorch 官方 wheel 目录拼 URL；例如 cu134。
+        index = f"https://download.pytorch.org/whl/{index}"
 
     if index and index != "auto":
         # PyTorch 必须先按指定源装，numpy / transformers 再走默认源

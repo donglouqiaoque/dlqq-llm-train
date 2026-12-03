@@ -52,11 +52,23 @@
          white-space:pre-wrap; word-break:break-all; }
   .xterm-log:empty { display:block; }
   .xterm-log { position:relative; flex:1 1 0; min-height:0; padding:0;
-               overflow:auto; white-space:normal; word-break:normal; }
+               overflow:hidden; white-space:normal; word-break:normal; }
   .xterm-log .xterm { position:relative; inset:auto; width:100%;
-                      height:auto !important; padding:8px; }
-  .xterm-log .xterm-viewport { overflow:hidden !important;
-                               background:#0a0c10 !important; }
+                      height:100% !important; padding:8px; box-sizing:border-box; }
+  /* 滚动交给 xterm 自己的 viewport；外层不再套一层滚动，避免两套滚动条
+     抢鼠标事件，也保证上下两个方向都能正常拖动。 */
+  .xterm-log .xterm-viewport {
+    overflow-y:auto !important; overflow-x:hidden !important;
+    background:#0a0c10 !important; scrollbar-width:thin;
+    scrollbar-color:#43546d transparent; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar { width:8px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-track {
+    background:#0a0f16; border-radius:999px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-thumb {
+    background:linear-gradient(180deg, #40536e, #5a708e);
+    border:2px solid #0a0f16; border-radius:999px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-button {
+    display:none; width:0; height:0; }
   .xterm-progress { position:sticky; bottom:0; z-index:3; display:none;
                     padding:2px 8px 8px; background:#0a0c10; color:#d8dee9;
                     font:12px Consolas, "Courier New", monospace;
@@ -800,6 +812,7 @@
   .envfield .installed.ok { color:var(--ok); }
   .envfield .installed.missing { color:var(--err); }
   .envfield.actions { margin-top:4px; }
+  #envLog.xterm-log { flex:1 1 0; min-height:0; }
   /* Markdown 渲染后覆盖气泡默认的 pre-wrap，否则表格/段落会出现异常换行 */
   .msg.bot .body.md-body,
   .msg.bot .agent-answer.md-body { white-space:normal; }

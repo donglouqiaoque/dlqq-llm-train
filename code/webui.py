@@ -3,7 +3,7 @@ r"""本地 WebUI 服务入口
 ================================================================
 一个进程同时提供：静态页面（web\）、JSON API、SSE 事件流，并管理所有子进程。
 
-启动（一般由 .runtime\start.bat 调用）：
+启动（一般由 .runtime\start.exe 调用）：
     .runtime\python\python.exe code\webui.py              # 默认 49134，端口被占用会提示输入
     .runtime\python\python.exe code\webui.py --port 8080  # 指定端口
     .runtime\python\python.exe code\webui.py --no-browser # 不开浏览器

@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>鸫楼桥鹊AI大语言模型</title>
-<link rel="icon" type="image/x-icon" href="/logo.ico">
+<link rel="icon" type="image/png" sizes="256x256" href="/logo.png">
+<link rel="alternate icon" type="image/x-icon" href="/logo.ico">
 <link rel="stylesheet" href="/libs/xterm/xterm.css">
 <link rel="stylesheet" href="/libs/katex/katex.min.css">
 <link rel="stylesheet" href="/assert/css/markdown.css">
@@ -15,7 +16,7 @@
   <div>正在检测环境…</div>
 </div>
 <header>
-  <img src="/logo.ico" class="brand" alt="logo">
+  <img src="/logo.png" class="brand" alt="logo">
   <h1>鸫楼桥鹊AI大语言模型</h1>
 </header>
 
@@ -201,6 +202,7 @@
     <div class="muted envhelp">
       随包 Python 只带 WebUI 所需的标准库；torch / numpy / transformers 由这里安装到项目 Python，
       供训练、对话和桥接服务使用。安装完成后请重新检测环境。
+      PyTorch 的 CUDA 包很大，pip 原生进度条会显示在下方终端日志中；刷新浏览器不会丢日志。
     </div>
     <div class="row">
       <label>项目 Python</label>
@@ -241,11 +243,12 @@
       </div>
       <div class="envfield actions">
         <button class="primary" id="btnEnvInstall">安装 / 更新训练依赖</button>
+        <button class="danger" id="btnEnvStop" disabled>停止安装</button>
         <label class="muted"><input type="checkbox" id="envNoCache"> 不使用 pip 缓存</label>
         <span class="muted" id="envInstallState"></span>
       </div>
     </div>
-    <div class="log" id="envLog"></div>
+    <div class="log xterm-log" id="envLog"></div>
   </section>
 
   <section id="config">
@@ -447,7 +450,10 @@ SOFTWARE.</pre>
       (mathjax.org)；Copyright (c) 2014-2018 Khan Academy (khanacademy.org)，
       保留字体名 KaTeX_*。<br>
       marked 的 MIT 许可证文件同时包含 John Gruber Markdown 的 BSD-3-Clause 声明；
-      DOMPurify 为 Apache-2.0 / MPL-2.0 双许可，本项目使用 Apache-2.0。
+      DOMPurify 为 Apache-2.0 / MPL-2.0 双许可，本项目使用 Apache-2.0。<br>
+      Python 运行时、Java 运行时与 Java/Python 依赖库的版本、许可证和随包许可证文件见
+      THIRD-PARTY-NOTICES.txt、licenses\、.runtime\python\licenses\ 和
+      .runtime\java\legal\。
     </div>
   </section>
 </main>

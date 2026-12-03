@@ -13,13 +13,11 @@ model/**/checkpoint*
 # 语料目录：保留目录本身，语料内容不进版本库
 res/*
 # 忽略运行时目录
-.runtime/*
-# 不忽略启动脚本
-!.runtime/start.bat
-# 不忽略logo
-!.runtime/logo.*
+.runtime
 # 排除发行目录
 .release
+# 忽略运行环境目录
+.env
 #-------------------------
 
 #----------排除区----------

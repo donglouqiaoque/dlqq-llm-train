@@ -317,11 +317,16 @@ async function detectCurrentApi() {
       ? `检测成功，可用模型 ${models.length} 个`
       : '检测成功，但 /models 没有返回模型';
     if (item.id) {
-      await loadApiConfigs(item.id);
-      await loadChatConfigs();
-      await loadAgentConfigs();
+      // 三段刷新互相独立：Agent 配置失败不能阻止 Chat/API 模型列表刷新。
+      try { await loadApiConfigs(item.id); }
+      catch (e) { console.error('[api-detect] reload api', e && (e.stack || e)); }
+      try { await loadChatConfigs(); }
+      catch (e) { console.error('[api-detect] reload chat', e && (e.stack || e)); }
+      try { await loadAgentConfigs(); }
+      catch (e) { console.error('[api-detect] reload agent', e && (e.stack || e)); }
     }
   } catch (e) {
+    console.error('[api-detect]', e && (e.stack || e));
     box.textContent = '失败：' + e.message;
   }
 }

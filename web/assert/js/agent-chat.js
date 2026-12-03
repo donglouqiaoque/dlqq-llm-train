@@ -83,7 +83,7 @@ async function agentCompact() {
   if (!CURRENT_AGENT_SESSION) return toast('当前会话还没有可压缩的历史');
   const state = agentEnsureState(CURRENT_AGENT_SESSION);
   if (state && (state.running || state.starting || state.backgroundRunning)) {
-    return toast('该会话正在执行，请先停止');
+    return toast('会话正在运行，手动压缩不可用；自动压缩会在步骤边界执行');
   }
   const model = $('#agentModel').value;
   if (!model) return toast('请先选择模型');
@@ -97,6 +97,24 @@ async function agentCompact() {
   }
   toast('正在压缩上下文…');
   renderComposerPrimary('agent');
+  const compactId = 'compact-' + Date.now().toString(36) + '-' +
+    Math.random().toString(36).slice(2, 8);
+  let compactOut = null;
+  if (state && CURRENT_AGENT_SESSION === state.id) {
+    // 先放 running 卡片，用户能立刻看到“正在压缩”，而不是只看到 toast。
+    compactOut = agentMsg('assistant', '', nowStamp(), null);
+    compactOut.turn.classList.add('running');
+    compactOut.title.textContent = '上下文压缩';
+    agentRenderInjections(compactOut, [{
+      kind: 'compaction',
+      id: compactId,
+      status: 'running',
+      mode: 'summary',
+      label: '上下文压缩',
+      content: '正在压缩上下文…',
+      tag: '压缩中',
+    }]);
+  }
   try {
     const resp = await fetch(`/api/agent/chat?t=${TOKEN}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -113,9 +131,12 @@ async function agentCompact() {
         tools: selectedTools,
       }),
     });
-    if (!resp.ok) return toast('压缩失败：' + (await resp.text()));
+    if (!resp.ok) {
+      throw new Error('压缩失败：' + (await resp.text()));
+    }
     const raw = await resp.text();
     let compacted = null;
+    let compactError = '';
     const injectItems = [];
     raw.split('\n\n').forEach(chunk => {
       const m = /event: (\w+)\ndata: ([\s\S]*)/.exec(chunk);
@@ -126,34 +147,42 @@ async function agentCompact() {
           (data.items || []).forEach(item => injectItems.push(item));
         } else if (m[1] === 'context') {
           AGENT_CONTEXT_DATA = data;
-          if (state) state.contextData = data;
+          if (state) {
+            state.contextData = data;
+            state.contextModel = state.model;
+          }
           updateAgentContextMeter();
         } else if (m[1] === 'done' && data.compacted) {
           compacted = data.compacted;
         } else if (m[1] === 'error') {
-          toast(data.error || '压缩失败');
+          compactError = data.error || '压缩失败';
         }
       } catch (e) {}
     });
-    const compactItems = injectItems.length ? injectItems : (compacted ? [{
+    if (compactError) throw new Error(compactError);
+    const compactItems = injectItems.length ? injectItems : [{
       kind: 'compaction',
       label: 'Context compaction',
-      content: '（本次手动压缩没有返回摘要，已按工具结果/历史裁剪完成。）',
+      content: compacted
+        ? '（本次手动压缩没有返回摘要，已按工具结果/历史裁剪完成。）'
+        : '（本次没有可压缩的历史。）',
       tag: '手动压缩',
       available: false,
       items: 0,
       tokens: 0,
-    }] : []);
-    if (compactItems.length && state && CURRENT_AGENT_SESSION === state.id) {
-      // 手动压缩没有正在运行的轮次：单独留一个可展开的压缩摘要轮次，
-      // 这样刷新后也能看到实际注入模型上下文的 checkpoint 文本。
-      const index = state.historyStart + state.history.length;
-      const out = agentMsg('assistant', '', nowStamp(), index);
-      out.turn.classList.remove('running');
-      out.title.textContent = '上下文压缩';
-      agentRenderInjections(out, compactItems);
+    }];
+    if (compactItems.length && state && CURRENT_AGENT_SESSION === state.id &&
+        compactOut) {
+      // running 卡片按 id 移除，再在同一轮次里放最终摘要/裁剪结果；
+      // 不新建第二个“上下文压缩”轮次，避免时间线里出现两张重复卡片。
+      compactOut.flow.querySelectorAll('.agent-inject-step').forEach(node => {
+        if (node.dataset.compactionId === compactId) node.remove();
+      });
+      compactOut.turn.classList.remove('running');
+      compactOut.title.textContent = '上下文压缩';
+      agentRenderInjections(compactOut, compactItems);
       const steps = (() => {
-        try { return agentCollectSteps(out); } catch (e) { return []; }
+        try { return agentCollectSteps(compactOut); } catch (e) { return []; }
       })();
       if (steps.length) {
         const ts = nowStamp();
@@ -172,6 +201,23 @@ async function agentCompact() {
             `${usageTokenLabel(compacted.after)} tokens`);
     }
   } catch (e) {
+    if (compactOut && state && CURRENT_AGENT_SESSION === state.id) {
+      compactOut.flow.querySelectorAll('.agent-inject-step').forEach(node => {
+        if (node.dataset.compactionId === compactId) node.remove();
+      });
+      compactOut.turn.classList.remove('running');
+      compactOut.turn.classList.add('failed');
+      compactOut.title.textContent = '上下文压缩失败';
+      agentRenderInjections(compactOut, [{
+        kind: 'compaction',
+        id: compactId,
+        status: 'error',
+        mode: 'summary',
+        label: '上下文压缩',
+        content: '压缩失败：' + e.message,
+        tag: '失败',
+      }]);
+    }
     toast('压缩失败：' + e.message);
   } finally {
     if (state) {
@@ -306,7 +352,9 @@ async function agentSend(options) {
   renderComposerPrimary('agent');
   state.loaded = true;
   state.contextData = null;
+  state.contextModel = model;
   state.usage = null;
+  state.usageModel = model;
   state.workspaceId = CURRENT_AGENT_WORKSPACE;
   state.model = model;
   state.server = enabledServers[0] || '';
@@ -440,6 +488,26 @@ async function agentSend(options) {
           if (Array.isArray(data.tool_errors) && data.tool_errors.length) {
             toast('部分 MCP 服务器工具加载失败：' + data.tool_errors.join('；'));
           }
+        } else if (ev[1] === 'compaction') {
+          const id = data.id ? String(data.id) : '';
+          if (id && data.status === 'none') {
+            out.flow.querySelectorAll('.agent-inject-step').forEach(node => {
+              if (node.dataset.compactionId === id) node.remove();
+            });
+          } else if (id) {
+            agentUpsertInjectCard(out, {
+              kind: 'compaction',
+              id,
+              status: data.status || 'running',
+              mode: data.mode || 'summary',
+              label: '上下文压缩',
+              content: data.status === 'error'
+                ? '上下文压缩失败'
+                : '正在压缩上下文…',
+              tag: data.status === 'error' ? '失败' : '压缩中',
+            });
+          }
+          agentScrollIf(stick);
         } else if (ev[1] === 'inject') {
           agentRenderInjections(out, data.items || []);
           agentScrollIf(stick);
@@ -456,6 +524,7 @@ async function agentSend(options) {
           agentScrollIf(stick);
         } else if (ev[1] === 'context') {
           state.contextData = data;
+          state.contextModel = state.model;
           if (active) {
             agentSyncState(state);
             updateAgentContextMeter();
@@ -532,7 +601,11 @@ async function agentSend(options) {
           flushAgentAnswers(out);
           if (data.usage) {
             state.usage = data.usage;
-            if (data.session_usage) state.sessionUsage = data.session_usage;
+            state.usageModel = state.model;
+            if (data.session_usage) {
+              state.sessionUsage = data.session_usage;
+              state.sessionUsageModel = state.model;
+            }
             if (active) {
               agentSyncState(state);
               updateAgentContextMeter();
@@ -836,10 +909,17 @@ function renderContextMeter(id, used, total, output, contextDefault, outputDefau
   box.appendChild(ctx);
   const cachePct = cacheHitPercent(cacheUsage);
   const cachePctSession = cacheHitPercent(sessionUsage);
+  const selected = kind === 'agent'
+    ? (AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {})
+    : (selectedChatConfig($('#chatConfig').value) || {});
+  const ollamaBackend = selected.backend === 'ollama';
   box.appendChild(el('span', 'docksep'));
   const cache = el('button', 'dockitem dockcache');
   cache.type = 'button';
-  cache.title = '缓存命中率（本轮 / 会话）';
+  cache.title = (cachePct !== null || cachePctSession !== null)
+    ? '缓存命中率（本轮 / 会话）'
+    : (ollamaBackend ? 'Ollama 不提供缓存命中统计'
+      : '当前后端或本轮没有提供缓存统计');
   // 和输入/输出 token 一样并列显示本轮与会话，避免只有一个数字时看不出统计范围。
   const cacheText = pct => pct === null ? '—'
     : (pct >= 100 ? '100%' : pct.toFixed(1) + '%');

@@ -46,13 +46,16 @@ The default tier has ~0.8 M parameters; an 8 GB laptop GPU trains it in minutes.
 ---
 
 ## Quick start
-Double-click `.runtime\start.bat`; the browser opens the local console at an address like
+
+For a source checkout, first run `script\compile_start\compile_start_exe.bat` (add `-ai` for
+automation) to build `.runtime\start.exe`; the release package already includes it.
+Double-click `.runtime\start.exe`; the browser opens the local console at an address like
 `http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
 new port, and an empty Enter exits. Ten tabs:
 
 | Tab | What it does |
 |---|---|
-| Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\` |
+| Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\`. The Train page restores training logs only; environment install logs stay on the Environment page |
 | Chat | pick a config and type; the reply streams character by character and can be stopped |
 | Agent | pick a tool-capable API model; run with MCP tools or chat without tools |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
@@ -63,12 +66,14 @@ new port, and an empty Enter exits. Ten tabs:
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | Credits | list frontend third-party components, versions, licenses and local license files; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
 
-> **Closing the cmd window of `start.bat` means exit**: training, the bridge and any signature job
-> stop with it. Closing the browser tab is not an exit — training keeps running; reopen the URL.
+> **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
+> signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
+> The tray menu also opens the WebUI, the launcher log and the install folder; startup output is
+> written to `.cache\launcher.log`.
 
 Phones and other machines on the same LAN can open `http://<host-LAN-IP>:49135/` — a **read-only
 chat page**: no token, chat only, and the train/config/signature tabs are unreachable. The first
-launch may prompt Windows Firewall; allow Python on **private networks**. Pass `start.bat --no-lan`
+launch may prompt Windows Firewall; allow Python on **private networks**. Pass `start.exe --no-lan`
 to skip the LAN page.
 
 The command line is no longer a user entry point; `--config` / `--parent-pid` are an internal
@@ -84,21 +89,23 @@ Every Python entry point — WebUI, training, chat, bridge and signature — use
 
 | Item | Requirement |
 |---|---|
-| WebUI | no system Python required; `start.bat` runs the project runtime directly |
+| WebUI | no system Python required; `start.exe` runs the project runtime directly |
 | Training / chat / server | also run on the same project Python; a user Python is no longer consulted |
-| Build time | only `make_python_env.bat` needs a full CPython 3.10+ installation |
-| torch | 2.x; install from the WebUI Environment tab (PyPI / CUDA 12.6 / CUDA 12.8) |
+| Build time | `script\compile_start\compile_start_exe.bat` builds the launcher; `script\make_runtime\make_runtime_env.ps1` rebuilds the runtime |
+| torch | 2.x; install from the WebUI Environment tab (PyPI / PyTorch CUDA channels) |
 | transformers | 5.x; installed from the Environment tab together with torch and numpy |
 | GPU | 8 GB VRAM runs the default tier; CPU works but is much slower |
 
 ### First-time training dependencies
 
-1. Double-click `.runtime\start.bat`;
+1. Double-click `.runtime\start.exe`;
 2. Open the **Environment** tab;
-3. Press **Detect environment** next to Project Python: it detects the chip type/driver version and fills the
-   currently installed Torch / Numpy / transformers versions into the form;
+3. Press **Detect environment** next to Project Python: it detects the chip type and the CUDA version
+   reported by `nvidia-smi`, and fills the currently installed Torch / Numpy / transformers versions.
+   If torch is already installed, the CUDA field follows the installed `+cuXXX` build (for example
+   `2.11.0+cu128` fills 12.8); the actual CUDA policy is used only when torch is not installed;
 4. Fill the install form row by row:
-   - **PyTorch**: choose the chip type; enter the numeric driver version
+   - **PyTorch**: choose the chip type; enter the numeric CUDA version
      (e.g. CUDA `12.6`); the Torch library version may be empty (= latest) or pinned;
    - **Numpy**: empty means latest, or enter `2.5.4`;
    - **transformers**: empty means latest, or enter `5.22.2`;
@@ -106,8 +113,20 @@ Every Python entry point — WebUI, training, chat, bridge and signature — use
    already-installed libraries with the same version are skipped;
 6. Press **Detect environment** again to confirm the chip type/driver version and installed versions.
 
-Detect environment handles the chip type/driver version and reads installed versions; empty version
-fields mean latest, or pin them manually. `2.14.1` is only an example.
+Detect environment handles the chip type/CUDA version and reads installed versions. If torch is
+installed, the CUDA field follows the installed `+cuXXX` build (12.8 stays 12.8, even when the driver
+reports a newer CUDA). Only when torch is not installed: below 12.6 shows
+“未安装-未找到可用的PyTorch版本” and disables installation; 12.6–13.4 uses the actual version
+(`cu128`, `cu132`, …); above 13.4 is clamped to the highest supported `cu134`.
+The three training libraries PyTorch / Numpy / transformers are never shipped: `make_release`
+limits the release Python to the interpreter, pip/ensurepip and the MCP BLE backend, removes other
+user site-packages and dist-info, and verifies the result.
+Empty version fields mean latest, or pin them manually.
+The CUDA PyTorch package is large; pip’s native progress bar is rendered directly in the Environment
+page’s terminal log, with an installing indicator and a Stop install button. The log uses xterm’s own
+scroll viewport, so dragging works in both directions.
+The install log is also written to `.cache\train-logs\env\install-*.log`; a browser refresh restores it
+even after the SSE connection was lost. `2.14.1` is only an example.
 
 Ollama is no longer detected on the Environment tab; it is an OpenAI-compatible API config on the
 **API** tab. The WebUI detects it at startup together with Python / MCP / other APIs, then does not
@@ -117,47 +136,57 @@ Dependencies are installed into `.runtime\python\Lib\site-packages`, the same pr
 runs the WebUI. The WebUI itself imports only the standard library and never imports torch, so the
 UI stays usable during installation.
 
-`make_python_env` only writes the CPython and `ensurepip` license texts to
+`script\make_runtime\make_runtime_env.ps1` only writes the CPython and `ensurepip` license texts to
 `.runtime\python\licenses\`; it also installs `bleak` for the built-in MCP BLE backend into the new
 runtime. torch, numpy and transformers are installed by the user into the project Python and are not
-part of the distributed package, so their licenses are not collected. Files outside the Python
-environment are maintained manually; make does not create or overwrite them.
+part of the distributed package. `make_release` limits the release Python to the interpreter,
+pip/ensurepip and the MCP BLE backend, removes other user site-packages and dist-info, and verifies
+the result. Files outside the Python environment are maintained manually; make does not create or
+overwrite them.
 
 ### Rebuilding the project Python
 
-If the runtime is missing or broken, double-click:
+If the runtime is missing or broken, run in PowerShell:
 
 ```text
-.runtime\make_python_env.bat
+script\make_runtime\make_runtime_env.ps1
 ```
 
-Enter a full CPython installation directory (the one containing `python.exe`). The script copies:
+It copies a complete CPython from the read-only sample `.env\bin\python`, then installs `bleak`
+(the BLE dependency of the built-in MCP server) and its Windows packages through `ensurepip` + pip.
+A failed install rolls back, so it cannot produce a runtime whose BLE backend is unusable.
 
-- the interpreter;
-- the standard library;
-- `ensurepip` (used by the Environment tab to bootstrap pip);
-- the Windows runtime DLLs.
+- pass `-Source <dir>` to use another CPython directory;
+- add `-NoPause` or `-Ai` for automation (no final key prompt);
+- use `-Packages <pip requirements...>` to install a different dependency set.
 
-It then installs `bleak`, the BLE dependency of the built-in MCP server, through `ensurepip` + pip
-(on Windows together with `winrt-runtime` / `winrt-Windows.*`). A failed install aborts the build so
-it cannot produce a runtime whose BLE backend is unusable.
+The script copies only the interpreter, the standard library, `ensurepip` and the Windows runtime
+DLLs. It **does not copy** torch, numpy, transformers or other user `site-packages`, tkinter or
+Tcl/Tk. Training dependencies are lost after a rebuild; reinstall them from the Environment tab.
 
-For automation, add:
+> An older `.runtime\python` may not contain `ensurepip`; run
+> `script\make_runtime\make_runtime_env.ps1` once before using the Environment tab, otherwise pip
+> cannot be bootstrapped.
+
+### Building the release package
 
 ```text
-make_python_env.bat <python-dir> autoyes nopause
+script\make_release\make_release_env.ps1
 ```
 
-`autoyes` confirms overwrite automatically; `nopause` skips the final key prompt.
+The script reads `project_name` / `version` from `code\config\version.json`, builds
+`.runtime\start.exe`, then creates `.release\<project_name>-<version>\`:
 
-It **does not copy** torch, numpy, transformers or other user `site-packages`, tkinter or Tcl/Tk.
-`bleak` is installed separately by make and is not a training dependency.
+- `bin\`: launcher, `code`, `web`, `properties`, `.runtime` (minimal Python / Java / MCP jar) and
+  licenses; README files are intentionally not included;
+- `zip\`: `*-win-x86_64-bin.tar.xz` (falls back to zip when `tar.exe` is unavailable);
+- `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH).
 
-Training dependencies are lost after a rebuild; reinstall them from the Environment tab.
-`make_python_env` only builds the minimal WebUI runtime, not the training environment.
+The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
+no separate `COPYRIGHT` file. Third-party copyrights and licenses are in
+`THIRD-PARTY-NOTICES.txt` and `licenses\`.
 
-> An older `.runtime\python` may not contain `ensurepip`; after upgrading, run
-> `make_python_env.bat` once before using the Environment tab, otherwise pip cannot be bootstrapped.
+Add `-NoPause` or `-Ai` for automation; add `-SkipBuild` to package the existing launcher.
 
 ### Which Python is used
 
@@ -169,7 +198,8 @@ There is exactly one source:
 
 - `python=` in `properties\*.properties` is no longer read;
 - PATH is no longer searched for `python` / `python3` / `py`;
-- if the project runtime is missing, the WebUI tells the user to run `make_python_env.bat`;
+- if the project runtime is missing, the WebUI tells the user to run
+  `script\make_runtime\make_runtime_env.ps1`;
   it never falls back to another interpreter;
 - training, chat, server and signature all use the same project Python;
 - restarting the WebUI clears environment-check results, so run the check again.
@@ -194,7 +224,7 @@ CPU is selected automatically when CUDA is unavailable, at the cost of speed.
 
 ### Train from the Train tab (the only entry point)
 
-1. Double-click `.runtime\start.bat`; the page opens on the **Train** tab;
+1. Double-click `.runtime\start.exe`; the page opens on the **Train** tab;
 2. pick a `properties\*.properties` in **Config** (the dropdown shows each file's header comment);
 3. **Corpus** lists every directory under `res\` with file count and size — informational only,
    the directory actually used is `data_path` in the config;
@@ -409,7 +439,7 @@ that file — no extra config needed:
 | `keep_best_checkpoints` | Keep the latest N best checkpoints; 0 = none, -1 = unlimited |
 | `keep_forced_checkpoints` | Keep the latest N forced checkpoints; 0 = none, -1 = unlimited |
 
-Example: set `max_iters=60000`, run `.runtime\start.bat`, pick `dlqq_llm` on the Train tab and press
+Example: set `max_iters=60000`, run `.runtime\start.exe`, pick `dlqq_llm` on the Train tab and press
 **Resume training** (the checkpoint must contain optimizer state).
 
 ---
@@ -427,7 +457,7 @@ REM 1) Prepare the exam corpus: merge C-Eval / gaokao / biology into res\dlqq_ex
 REM    (the corpus is not in the repo — download and merge it yourself)
 
 REM 2) Train and chat
-REM    Double-click .runtime\start.bat, pick dlqq_exam on the Train tab.
+REM    Double-click .runtime\start.exe, pick dlqq_exam on the Train tab.
 REM    Then pick dlqq_exam on the Chat tab to chat.
 ```
 
@@ -606,7 +636,7 @@ and cleaning are done by local helpers — usage in AIRES.md.
 It filters by length and Chinese ratio, de-duplicates lines, and writes
 `pretrain-mix-000.jsonl`, `pretrain-mix-001.jsonl`, … at ~200 MB each. **Existing files are
 never overwritten** (numbering continues). A progress bar runs during download and it prints
-"corpus directory now has N files / X GB" at the end. Then double-click `.runtime\start.bat` and
+"corpus directory now has N files / X GB" at the end. Then double-click `.runtime\start.exe` and
 pick `dlqq_llm` on the Train tab.
 
 ---
@@ -642,7 +672,7 @@ punctuation.
 ### 2. Train
 
 ```bat
-REM Double-click .runtime\start.bat, then pick dlqq_poem on the Train tab.
+REM Double-click .runtime\start.exe, then pick dlqq_poem on the Train tab.
 ```
 
 `properties\dlqq_poem.properties` is tuned to the actual corpus:
@@ -664,7 +694,7 @@ is saved (fp16).
 The corpus is bare text, so "chatting" means **give it a start and it continues**:
 
 ```bat
-REM Double-click .runtime\start.bat, then pick dlqq_poem on the Chat tab.
+REM Double-click .runtime\start.exe, then pick dlqq_poem on the Chat tab.
 ```
 
 ```
@@ -721,13 +751,22 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
 
 ## Directory layout
 ```
-.runtime\                local runtime and launcher (python/ not in git)
-  start.bat             double-click entry: always .runtime\python\python.exe → runs code\webui.py
-  make_python_env.bat   rebuilds .runtime\python; prompts for a system Python path
-  make_python_env.py
-  logo.ico              shortcut icon
+script\                 source build scripts (launcher, runtime, release)
+  compile_start\        builds .runtime\start.exe (C launcher + icon)
+  make_runtime\         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
+  make_release\         make_release_env.ps1: produces .release\dlt-<version>\
+.env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
+.runtime\               local runtime and build output (not in git)
+  start.exe             double-click tray entry: uses .runtime\python\python.exe to run code\webui.py
+  logo.ico              executable / tray icon
+  logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
   python\               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (training deps installed from Environment tab)
+  java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
+  default_workspace\    default Agent workspace
+licenses\               bundled third-party license texts
+.release\               release output (bin / zip / exe, not in git)
 code\                   all Python
+  config\version.json   project_name / version (read when building a release)
   webui.py              local web service entry: sets module path and calls main
   web\                  WebUI implementation modules
     webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
@@ -785,14 +824,11 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 
 ## FAQ
 
-**Q: The window flashes and disappears.**
+**Q: Double-clicking shows no window and no tray icon.**
 
-Every `.bat` ends with `pause`, so a normal run stays open. A real flash usually means
-`python.exe` was not found — run it from a terminal to see the full error:
-
-```bat
-.runtime\start.bat
-```
+`start.exe` is a tray application; it intentionally opens no console window. Check the notification
+area first. If even the tray icon is missing, startup probably failed: open `.cache\launcher.log`
+for the error, or run `start.exe` from a terminal and inspect that log.
 
 **Q: "Missing dependency" at startup.**
 
@@ -802,17 +838,17 @@ Python on PATH.
 
 **Q: Training reports missing dependencies after rebuilding `.runtime\python`.**
 
-`make_python_env` only rebuilds the minimal WebUI runtime without torch / numpy / transformers.
-Reinstall them from the Environment tab after a rebuild.
+`script\make_runtime\make_runtime_env.ps1` only rebuilds the minimal WebUI runtime without
+torch / numpy / transformers. Reinstall them from the Environment tab after a rebuild.
 
 **Q: Running from an IDE's Run button fails with "cannot read keyboard input".**
 
 That mode has no interactive terminal, so `input()` gets EOF and the number prompt cannot
 work. Two options:
 
-1. **Double-click** `.runtime\start.bat` (a real console);
+1. **Double-click** `.runtime\start.exe` (a tray icon, no console window);
 2. If you run `code\webui.py` directly and the port is busy, there is no terminal to enter a new
-   port; use `.runtime\start.bat` or free the port first.
+   port; use `.runtime\start.exe` or free the port first.
 
 **Q: Will retraining with a different corpus collide with the model name?**
 
@@ -868,7 +904,7 @@ conflict. With "check on server start" ticked, a missing check is done automatic
 Set the port (default 49128) and press Start. The page shows `http://127.0.0.1:49128/v1`, which you put
 into the DSH provider settings. Every request then appears in the session list below (fed by the
 `@@EV@@` lines the service prints to stdout), so you debug from the page instead of the console.
-Press Stop to shut it down — closing the `start.bat` window also stops it.
+Press Stop to shut it down — exiting the tray icon also stops it.
 
 The service is OpenAI-compatible: `/v1/models`, `/v1/chat/completions` (with `stream`) and
 `/v1/embeddings` (API embedding models). Local models generate and send token by token when
@@ -959,8 +995,9 @@ change is MCP/model settings is not persisted and does not appear in the session
 master switch or a specific server is off, that server's `tools` are not
 sent to the model, while MCP processes stay resident and other sessions are unaffected. If two
 enabled servers expose the same tool name, the backend keeps the first enabled server to avoid
-ambiguous calls. Old sessions that only have the single `server` / `tools` fields are migrated to
-one enabled server automatically. A new session is not saved as an empty shell; the first actual
+ambiguous calls. A new session enables every configured MCP server and selects all tools after each
+server's first tool load. Old sessions that only have the single `server` / `tools` fields are
+migrated to one enabled server automatically. A new session is not saved as an empty shell; the first actual
 user message creates and persists it, and it then survives a reload, workspace switch, or restart.
 Refreshing while only MCP settings have changed discards that unsaved draft instead of creating an
 empty session.
@@ -1098,7 +1135,9 @@ generation at a time; Stop affects only the current session and leaves other run
 Opening a session scrolls to the latest message and loads only the most recent 5 **user turns**
 (not 20 messages). Older pages load only after the user scrolls upward near the top; opening a
 session or programmatic scrolling never auto-fills the rest of the history. If one page is still
-shorter than the viewport, a **Load earlier messages** button stays at the top. The right edge has
+shorter than the viewport, a **Load earlier messages** button stays at the top. Older pages can also
+load while the session is running: only older rows are prepended, while the live turn and scroll
+position stay intact. The right edge has
 a DSH-style centered, compact turn rail with fixed spacing, internal scrolling, active-turn
 highlighting, and click-to-jump (loading older pages first when needed). User messages record their
 full local send time and persist it in the session JSON.
@@ -1175,7 +1214,7 @@ as Ollama may leave the env-var name empty, in which case no `Authorization` hea
 
 ```bat
 set OPENAI_API_KEY=sk-...
-start.bat
+start.exe
 ```
 
 Configured services appear in Chat as `DeepSeek/deepseek-flash (API)`; models whose tool capability
@@ -1223,7 +1262,16 @@ lets the next request recover from it (modeled on DSH's durable checkpoint polic
 workspace JSON files are also written atomically through a temp file plus `os.replace`. After a
 process/OS shutdown, reopening the session shows an “interrupted” notice and a **Continue** button;
 context saved at step boundaries is retained, and accepted-but-unclaimed steering is restored from
-a sidecar before new messages are processed.
+a sidecar before new messages are processed. Switching the Agent model appends a DSH-style
+`[model changed: ...]` notice after the current user message and shows it as a model-switch context
+card; changing only the thinking level does not. The old model's context occupancy, current-turn
+cache, and current-turn token values are not reused: current-turn stats are cleared and the context
+window is re-estimated for the new model. Session token totals are kept, but cache hit rate shows
+“—” when it spans models. Manual compaction shows a “compacting” card first and updates the same
+card with the summary/pruning result; manual compaction is available only while idle, while
+automatic compaction still runs at step boundaries. Summary compaction re-injects the workspace,
+current time, and every `AGENTS.md` / `CLAUDE.md` under the working directory; tool-result-only
+pruning does not.
 Agent's composer accepts `/compact`, and the same manual compaction is available from
 **＋ → Compact context**. Note that Agent's "max_tokens output limit" error is the per-response
 output cap, not the context window. There is no “New chat” button in the composer anymore; sessions
@@ -1249,8 +1297,8 @@ weight; missing cache fields show “—” rather than 0%. Session totals are p
 JSON and survive reopening the session. Opening an existing session restores the last saved context
 ring, cache hit rate, and turn/session token display directly instead of estimating different values
 from the current history; old sessions without a saved context snapshot fall back to the last real
-`prompt_tokens`. Local character-level models and Ollama models without
-cache accounting do not show token/cache metrics.
+`prompt_tokens`. Ollama's OpenAI-compatible responses do not expose cache-hit fields, so cache hit
+shows “—” rather than a fabricated 0%; local character-level models have no token/cache metrics.
 
 ---
 

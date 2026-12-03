@@ -189,20 +189,14 @@ function esc(s) { return (s || '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt
 let TRAIN_TERM = null;
 let TRAIN_PROGRESS = null;
 let TRAIN_PENDING = '';
-let TRAIN_FIT_TIMER = 0;
 
 function stripAnsi(s) {
   return (s || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
 }
-function scheduleTrainFit() {
-  clearTimeout(TRAIN_FIT_TIMER);
-  TRAIN_FIT_TIMER = setTimeout(() => {
-    fitTrainTerm();
-    const el = $('#trainLog');
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, 40);
+function termAtBottom(term) {
+  const b = term && term.buffer && term.buffer.active;
+  if (!b) return false;
+  return b.baseY - b.viewportY <= 2;
 }
 function updateTrainProgress() {
   if (!TRAIN_PROGRESS) return;
@@ -221,10 +215,9 @@ function fitTrainTerm() {
   if (!TRAIN_TERM) return;
   const el = $('#trainLog');
   const cols = Math.max(40, Math.floor((el.clientWidth - 16) / 7.2));
-  // 日志窗口固定；终端高度跟内容走，滚动交给外层唯一滚动条。
-  const lines = (TRAIN_TERM.buffer && TRAIN_TERM.buffer.active)
-    ? TRAIN_TERM.buffer.active.length : 0;
-  const rows = Math.max(8, lines + 1);
+  // 固定视口高度，交给 xterm 自己的 viewport 滚动；不再让终端高度
+  // 跟内容无限增长，避免外层和 xterm 两套滚动条抢事件。
+  const rows = Math.max(8, Math.floor((el.clientHeight - 16) / 16));
   try { TRAIN_TERM.resize(cols, rows); } catch (e) { /* 忽略 */ }
 }
 function initTrainTerm() {
@@ -269,11 +262,9 @@ function trainWrite(data) {
   while ((pos = TRAIN_PENDING.indexOf('\n')) >= 0) {
     const line = TRAIN_PENDING.slice(0, pos + 1);
     TRAIN_PENDING = TRAIN_PENDING.slice(pos + 1);
-    const el = $('#trainLog');
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    const atBottom = termAtBottom(TRAIN_TERM);
     TRAIN_TERM.write(line, () => {
-      scheduleTrainFit();
-      if (atBottom) el.scrollTop = el.scrollHeight;
+      if (atBottom) TRAIN_TERM.scrollToBottom();
     });
   }
   updateTrainProgress();
@@ -287,7 +278,7 @@ function trainReset() {
   if (TRAIN_TERM) {
     TRAIN_TERM.reset();
     fitTrainTerm();
-    $('#trainLog').scrollTop = 0;
+    TRAIN_TERM.scrollToBottom();
   } else {
     $('#trainLog').textContent = '';
   }
@@ -315,6 +306,12 @@ function activateTab(tab, options) {
   document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
   document.querySelectorAll('section').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $('#' + b.dataset.tab).classList.add('on');
+  if (b.dataset.tab === 'train') {
+    requestAnimationFrame(fitTrainTerm);
+  }
+  if (b.dataset.tab === 'env') {
+    requestAnimationFrame(fitEnvTerm);
+  }
   if (!options.skipPersist) persistActiveTab(tab);
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {
     const kind = b.dataset.tab;

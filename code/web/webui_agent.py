@@ -679,6 +679,19 @@ def _render_tool_catalog_message(added, removed, current):
             "content": f"<system-reminder>\n{body}\n</system-reminder>"}
 
 
+def _render_model_switch_message(previous_label, current_label):
+    """DSH 风格的模型切换 user notice；只在实际模型变化时追加一次。"""
+    previous = str(previous_label or "未知模型").strip()
+    current = str(current_label or "未知模型").strip()
+    return {
+        "role": "user",
+        "content": (
+            "[model changed: assistant turns above this point were generated "
+            f"by {previous}; the session continues with {current}]"
+        ),
+    }
+
+
 def _agent_time_message(workspace_path):
     now = datetime.datetime.now().astimezone()
     return {
@@ -925,7 +938,7 @@ def _usage_totals_add(total, usage):
     return out
 
 
-def update_session_usage(sid, usage, kind="agent"):
+def update_session_usage(sid, usage, kind="agent", model=""):
     """把本轮 usage 累加到会话并返回会话总量。"""
     clean_sid = _session_id(sid)
     if not clean_sid or not usage:
@@ -938,6 +951,9 @@ def update_session_usage(sid, usage, kind="agent"):
         data.setdefault("kind", "agent" if kind == "agent" else "chat")
         last = _usage_event(usage)
         totals = _usage_totals_add(data.get("usage_totals"), usage)
+        if model:
+            last["model"] = str(model)
+            data["usage_model"] = str(model)
         data["last_usage"] = last
         data["usage_totals"] = totals
         data["updated_at"] = time.time()
@@ -1217,10 +1233,15 @@ def reinject_context_after_compaction(compacted, meta, workspace,
     files = _workspace_instruction_files(workspace_path, recursive=True)
     sections = _runtime_context_sections(
         workspace_path, (workspace or {}).get("title") or "")
+    time_message = _agent_time_message(workspace_path)
+    time_snapshot = str(time_message.get("content") or "")
     additions = []
     if files:
         additions.append(_render_instruction_message(files, update=True))
     additions.append(_render_runtime_context_message(sections, update=True))
+    # 摘要/历史裁剪替换了旧上下文；DSH 会在下一次 step 重新投影
+    # runtime-context，这里显式补当前时间，避免摘要里的旧时间继续生效。
+    additions.append(time_message)
     insert_at = meta.get("insert_at") if isinstance(meta, dict) else 0
     if not isinstance(insert_at, int):
         insert_at = 1 if (result and isinstance(result[0], dict)
@@ -1232,6 +1253,7 @@ def reinject_context_after_compaction(compacted, meta, workspace,
         workspace=workspace, workspace_path=workspace_path,
         instruction_files=files, instruction_added=bool(files),
         runtime_sections=sections, runtime_added=True,
+        time_snapshot=time_snapshot,
         first_request=False) or []
     paths = [str(item.get("path") or "").strip() for item in files
              if str(item.get("path") or "").strip()]
@@ -1239,6 +1261,7 @@ def reinject_context_after_compaction(compacted, meta, workspace,
         "messages": result,
         "items": items,
         "changed": True,
+        "time_snapshot": time_snapshot,
         "instruction_snapshot": _instruction_digest(files),
         "context_snapshot": sections,
         "instruction_paths": paths,
@@ -1246,10 +1269,12 @@ def reinject_context_after_compaction(compacted, meta, workspace,
 
 
 def compact_for_context(api, upstream, messages, context, output, tools=None,
-                        force=False, meta=None, scale=1.0):
+                        force=False, meta=None, scale=1.0, on_start=None):
     """上下文压缩：优先摘要旧历史；失败时退回确定性裁剪。
 
     ``meta`` 可选，用于把实际生成的摘要交给界面展示；不参与压缩本身。
+    ``on_start`` 可选，在确定要压缩后、真正做摘要/裁剪前回调，用于先显示
+    “正在压缩”卡片；没有达到阈值时不会调用。
     """
     if isinstance(meta, dict):
         meta.clear()
@@ -1260,6 +1285,11 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
     current_tokens = context_tokens(messages, tools, scale)
     if current_tokens <= threshold and not force:
         return messages
+    if on_start is not None:
+        try:
+            on_start()
+        except Exception:
+            pass
     # DSH 在压力/溢出时先做确定性的工具结果 head/middle/tail 裁剪，再决定是否
     # 需要摘要；裁剪若已降到阈值以下，就不再消耗一次摘要请求。
     prune_stats = {}

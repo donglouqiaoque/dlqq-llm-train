@@ -36,6 +36,9 @@ const PY = {
 const PY_BTNS = { chat: [], train: ['btnTrainStart', 'btnTrainResume'], srv: ['btnSrvStart'] };
 let ENV_DETECTED = false;
 let ENV_POLL = null;
+let ENV_TERM = null;
+let ENV_RAW_PENDING = '';
+let ENV_TORCH_UNSUPPORTED = false;
 
 function pyPass(info, needNumpy) {
   return !!(info && info.ok && info.torch && info.transformers && (!needNumpy || info.numpy));
@@ -82,6 +85,25 @@ function torchCategoryId(channel) {
   if (/^rocm/.test(channel || '')) return 'amd';
   return '';
 }
+
+// 统一计算 PyTorch CUDA 输入框的值：
+// 已安装 torch 时优先填安装包自带的 +cuXXX；未安装时才按实际 CUDA
+// 版本处理：<12.6 不可用；12.6~13.4 用实际版本；>13.4 按最高支持 13.4。
+function cudaFieldValue(gpu, installedChannel) {
+  const installed = /^cu(\d+)$/.exec(installedChannel || '');
+  if (installed) {
+    return installed[1].slice(0, -1) + '.' + installed[1].slice(-1);
+  }
+  const cuda = String((gpu && gpu.cuda) || '').trim();
+  const cm = /^(\d+)(?:\.(\d+))?$/.exec(cuda);
+  if (cm) {
+    const num = Number(cm[1]) * 100 + Number(cm[2] || 0);
+    if (num < 1206) return '';
+    if (num > 1304) return '13.4';
+    return cm[1] + '.' + (cm[2] || '0');
+  }
+  return '';
+}
 function updateTorchCategory(selectedSub, fillVersion) {
   const cat = TORCH_CATEGORIES.find(c => c.id === $('#envTorchCategory').value);
   const sub = $('#envTorchSub');
@@ -94,13 +116,16 @@ function updateTorchCategory(selectedSub, fillVersion) {
     sub.disabled = false;
     sub.placeholder = '例如 12.6';
     const values = cat.subs.map(x => x.value);
-    if (values.length) {
-      if (selectedSub && values.includes(selectedSub)) sub.value = selectedSub;
-      else if (!values.includes(sub.value)) sub.value = values[values.length - 1];
-      if (fillVersion) {
-        const hit = cat.subs.find(x => x.value === sub.value);
-        if (hit && hit.torch) $('#envTorchVersion').value = hit.torch;
-      }
+    if (selectedSub) {
+      // 检测环境即使还没装 torch，也会根据驱动推荐一个 CUDA 版本；
+      // 这时 cat.subs 还是空的，也必须把推荐值写进输入框。
+      sub.value = selectedSub;
+    } else if (values.length && !values.includes(sub.value)) {
+      sub.value = values[values.length - 1];
+    }
+    if (fillVersion && values.length) {
+      const hit = cat.subs.find(x => x.value === sub.value);
+      if (hit && hit.torch) $('#envTorchVersion').value = hit.torch;
     }
   } else {
     wrap.style.display = 'none';
@@ -110,8 +135,93 @@ function updateTorchCategory(selectedSub, fillVersion) {
     if (fillVersion && cat.torch) $('#envTorchVersion').value = cat.torch;
   }
 }
+function fitEnvTerm() {
+  if (!ENV_TERM) return;
+  const el = $('#envLog');
+  if (!el) return;
+  const cols = Math.max(40, Math.floor((el.clientWidth - 16) / 7.2));
+  // 和训练页一致：固定视口高度，滚动交给 xterm 自己的 viewport，
+  // 外层不再出现第二条滚动条。
+  const rows = Math.max(8, Math.floor((el.clientHeight - 16) / 16));
+  try { ENV_TERM.resize(cols, rows); } catch (e) { /* 忽略 */ }
+}
+
+function initEnvTerm() {
+  const el = $('#envLog');
+  if (!el) return;
+  if (!window.Terminal) {
+    // 极端情况下 xterm.js 未加载：保留普通文本回退，不让环境页失效。
+    return;
+  }
+  try {
+    ENV_TERM = new Terminal({
+      convertEol: false,
+      cursorBlink: false,
+      disableStdin: true,
+      scrollback: 100000,
+      fontSize: 12,
+      fontFamily: 'Consolas, "Courier New", monospace',
+      theme: { background: '#0a0c10', foreground: '#d8dee9' },
+    });
+    ENV_TERM.open(el);
+    fitEnvTerm();
+    window.addEventListener('resize', fitEnvTerm);
+  } catch (e) {
+    console.error('环境日志终端初始化失败：', e);
+    ENV_TERM = null;
+  }
+}
+
+function envWrite(data) {
+  if (!data) return;
+  // pip 的原生进度行用 \r 回到行首，但不会主动清除上一次更长的尾部；
+  // 在裸 \r 后补一个 CSI K 清到行尾，避免短内容覆盖长内容时留下残影。
+  data = ENV_RAW_PENDING + data;
+  ENV_RAW_PENDING = '';
+  let out = '';
+  for (let i = 0; i < data.length; i++) {
+    const ch = data[i];
+    if (ch !== '\r') {
+      out += ch;
+      continue;
+    }
+    if (i + 1 >= data.length) {
+      ENV_RAW_PENDING = '\r';
+      break;
+    }
+    if (data[i + 1] === '\n') {
+      out += '\r';                 // 正常 CRLF，不擦除本行
+    } else {
+      out += '\r\x1b[K';           // 进度刷新，先清空本行剩余内容
+    }
+  }
+  if (!ENV_TERM) {
+    $('#envLog').textContent += out;
+    return;
+  }
+  // 直接写原始数据（保留 \r / ANSI），由 xterm 渲染 pip 原生进度条。
+  // 用户主动向上翻时不要抢回滚动位置。
+  const atBottom = termAtBottom(ENV_TERM);
+  ENV_TERM.write(out, () => {
+    if (atBottom) ENV_TERM.scrollToBottom();
+  });
+}
+
+function envReset() {
+  ENV_RAW_PENDING = '';
+  if (ENV_TERM) {
+    ENV_TERM.reset();
+    fitEnvTerm();
+    ENV_TERM.scrollToBottom();
+  } else {
+    $('#envLog').textContent = '';
+  }
+}
+
 function renderEnv(r) {
   const info = r.info || null;
+  const rec = r.system && r.system.torch_recommend;
+  ENV_TORCH_UNSUPPORTED = !!(rec && rec.unsupported);
   const pathEl = $('#envPyPath');
   pathEl.textContent = r.python || '—';
   pathEl.title = r.python || '';
@@ -119,6 +229,7 @@ function renderEnv(r) {
   const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
   const installedTorch = (info && info.torch_version) || '';
   const iv = /\+(cpu|cu\d+|xpu)/.exec(installedTorch);
+  const detectedSub = cudaFieldValue(gpu, iv ? iv[1] : '');
   if (iv) {
     const catId = torchCategoryId(iv[1]);
     const cat = TORCH_CATEGORIES.find(c => c.id === catId);
@@ -131,9 +242,14 @@ function renderEnv(r) {
     }
     if (cat) {
       $('#envTorchCategory').value = catId;
-      updateTorchCategory(cat.sub_type === 'number' ? torchChannelSub(iv[1]) : '', false);
+      updateTorchCategory(cat.sub_type === 'number' ? detectedSub : '', false);
     }
   }
+  if (gpu && gpu.nvidia) {
+    $('#envTorchCategory').value = 'nvidia';
+    updateTorchCategory(detectedSub, false);
+  }
+  if (ENV_TORCH_UNSUPPORTED) $('#envTorchSub').value = '';
   set('envPythonVersion', info ? [info.version, info.arch].filter(Boolean).join(' ') : '');
   const setInstallStatus = (id, installed, value) => {
     const el = document.getElementById(id);
@@ -144,6 +260,9 @@ function renderEnv(r) {
     } else if (installed) {
       el.className = 'installed ok';
       el.textContent = '已安装：' + (value || '版本未知');
+    } else if (id === 'envTorchInstalled' && ENV_TORCH_UNSUPPORTED) {
+      el.className = 'installed missing';
+      el.textContent = '未安装-未找到可用的PyTorch版本';
     } else {
       el.className = 'installed missing';
       el.textContent = '未安装';
@@ -177,8 +296,10 @@ function renderEnv(r) {
   setInstallStatus('envNumpyInstalled', info && info.numpy, info && info.numpy_version);
   setInstallStatus('envTransformersInstalled', info && info.transformers,
     info && info.transformers_version);
-  $('#envInstallState').textContent = r.installing ? '安装中…' : '';
-  $('#btnEnvInstall').disabled = !!r.installing || !r.python;
+  $('#envInstallState').textContent = r.installing ? '安装中…'
+    : (ENV_TORCH_UNSUPPORTED ? '未安装-未找到可用的PyTorch版本' : '');
+  $('#btnEnvInstall').disabled = !!r.installing || !r.python || ENV_TORCH_UNSUPPORTED;
+  $('#btnEnvStop').disabled = !r.installing;
   $('#btnEnvDetect').disabled = !!r.installing;
   $('#envTorchVersion').disabled = !!r.installing;
   $('#envTorchCategory').disabled = !!r.installing;
@@ -198,6 +319,18 @@ function applyEnv(r) {
     renderPy(page);
   });
   renderEnv(r);
+}
+
+async function backfillEnvLog() {
+  try {
+    const r = await api('env/log');
+    if (!r.ok) return;
+    const raw = r.raw || '';
+    if (!raw) return;
+    envReset();
+    envWrite(raw);
+    requestAnimationFrame(fitEnvTerm);
+  } catch (e) { /* 日志补页失败不阻断页面 */ }
 }
 
 async function refreshEnv(check) {
@@ -231,7 +364,26 @@ async function ensurePy(page) {
   toast('请先在「环境」页检测环境并安装训练依赖');
   return false;
 }
+async function stopEnvInstall() {
+  const btn = $('#btnEnvStop');
+  btn.disabled = true;
+  $('#envInstallState').textContent = '正在停止…';
+  try {
+    const r = await api('env/stop', { method: 'POST' });
+    if (!r.ok) {
+      toast('停止失败：' + (r.error || '未知错误'));
+      btn.disabled = false;
+      return;
+    }
+    startEnvPoll();
+  } catch (e) {
+    toast('停止失败：' + e.message);
+    btn.disabled = false;
+  }
+}
+
 async function installEnv() {
+  if (ENV_TORCH_UNSUPPORTED) return toast('未找到可用的 PyTorch 版本');
   const cat = TORCH_CATEGORIES.find(c => c.id === $('#envTorchCategory').value);
   const sub = $('#envTorchSub').value.trim();
   const hit = cat && cat.subs.find(x => x.value === sub);
@@ -252,7 +404,7 @@ async function installEnv() {
     transformers_version: $('#envTransformersVersion').value.trim(),
     no_cache: $('#envNoCache').checked,
   };
-  $('#envLog').textContent = '';
+  envReset();
   const r = await api('env/install', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -279,9 +431,8 @@ async function autoDetectEnv() {
   const iv = /\+(cpu|cu\d+|xpu)/.exec(tv);
   if (gpu && gpu.nvidia) {
     catId = 'nvidia';
-    if (iv && /^cu\d+$/.test(iv[1])) {
-      sub = iv[1].slice(2, -1) + '.' + iv[1].slice(-1);
-    } else {
+    sub = cudaFieldValue(gpu, iv ? iv[1] : '');
+    if (!sub && !ENV_TORCH_UNSUPPORTED) {
       const idx = (r.system && r.system.torch_recommend && r.system.torch_recommend.index) || '';
       const m = /^cu(\d+)$/.exec(idx);
       if (m) sub = m[1].slice(0, -1) + '.' + m[1].slice(-1);
@@ -297,8 +448,14 @@ async function autoDetectEnv() {
   const sel = $('#envTorchCategory');
   if ([...sel.options].some(o => o.value === catId)) sel.value = catId;
   updateTorchCategory(sub, false);
-  const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : catId;
-  toast('已检测芯片类型：' + label + (sub ? ' / 驱动 ' + sub : ''));
+  if (ENV_TORCH_UNSUPPORTED) {
+    $('#envTorchSub').value = '';
+    $('#btnEnvInstall').disabled = true;
+    toast('未找到可用的 PyTorch 版本');
+  } else {
+    const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : catId;
+    toast('已检测芯片类型：' + label + (sub ? ' / CUDA ' + sub : ''));
+  }
 }
 
 $('#btnEnvDetect').onclick = autoDetectEnv;
@@ -364,15 +521,34 @@ $('#chatImageInput').onchange = e => { addImages('chat', e.target.files); e.targ
 $('#chatFileInput').onchange = e => { addTextFiles('chat', e.target.files); e.target.value = ''; };
 $('#chatInput').addEventListener('paste', e => handleComposerPaste('chat', e));
 $('#agentInput').addEventListener('paste', e => handleComposerPaste('agent', e));
-$('#agentMcpEnabled').onchange = () => {
+$('#agentMcpEnabled').onchange = async () => {
   const state = ensureAgentComposerState();
   if (state) {
     state.mcpEnabled = $('#agentMcpEnabled').checked;
-    saveAgentState(state);
+    // 总开关重新打开时恢复“全部服务器启用”，不能因为当前会话里
+    // 逐服务器勾选被关过而出现“总开关开了但一个服务器都没开”。
+    if (state.mcpEnabled) agentEnableAllMcpServers(state);
   }
   renderAgentMcpServers();
   renderAgentMcpButton();
   updateAgentContextMeter();
+  if (state) {
+    for (const sid of agentMcpEnabledServers(state)) {
+      try { await agentEnsureServerToolsInState(state, sid); } catch (e) {}
+    }
+    if (composerState('agent') !== state) return;
+    if (AGENT_TOOL_SERVER &&
+        !agentMcpEnabledServers(state).includes(AGENT_TOOL_SERVER)) {
+      AGENT_TOOL_SERVER = agentMcpEnabledServers(state)[0] ||
+        (AGENT_SERVERS[0] ? AGENT_SERVERS[0].id : '');
+    }
+    fillAgentMcpToolSource();
+    renderAgentMcpServers();
+    renderAgentMcpButton();
+    updateAgentContextMeter();
+    if (AGENT_TOOL_SERVER) await loadAgentTools(AGENT_TOOL_SERVER);
+    saveAgentState(state);
+  }
 };
 $('#chatSession').onchange = () => openSession('chat', $('#chatSession').value);
 $('#agentSession').onchange = () => openSession('agent', $('#agentSession').value);
@@ -401,6 +577,22 @@ $('#agentMcp').addEventListener('change', () => {
   }).catch(() => {});
 });
 $('#agentModel').addEventListener('change', () => {
+  const next = $('#agentModel').value;
+  const state = CURRENT_AGENT_SESSION
+    ? AGENT_STATES.get(CURRENT_AGENT_SESSION) : null;
+  if (state) {
+    const previous = state.model || '';
+    if (previous && previous !== next) {
+      // 换模型后旧模型的占用率/本轮缓存与 token 不能继续显示；
+      // 会话累计 token 保留，但缓存命中由 agentSyncState 判为跨模型并显示“—”。
+      state.contextData = null;
+      state.contextModel = next;
+      state.usage = null;
+      state.usageModel = next;
+      state.sessionUsageModel = state.sessionUsageModel || previous;
+    }
+    state.model = next;
+  }
   updateAgentThinking();
   updateAgentToolCount();
   updateModelButton('agent');
@@ -441,8 +633,27 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 $('#btnEnvInstall').onclick = installEnv;
+$('#btnEnvStop').onclick = stopEnvInstall;
 $('#envTorchCategory').onchange = () => updateTorchCategory('', false);
-$('#chatConfig').addEventListener('change', () => { updateChatBackend(); loadPy('chat'); });
+$('#chatConfig').addEventListener('change', () => {
+  const next = $('#chatConfig').value;
+  const state = CURRENT_CHAT_SESSION
+    ? CHAT_STATES.get(CURRENT_CHAT_SESSION) : null;
+  if (state) {
+    const previous = state.model || state.config || '';
+    if (previous && previous !== next) {
+      state.contextData = null;
+      state.contextModel = next;
+      state.usage = null;
+      state.usageModel = next;
+      state.sessionUsageModel = state.sessionUsageModel || previous;
+    }
+    state.model = next;
+    state.config = next;
+  }
+  updateChatBackend();
+  loadPy('chat');
+});
 $('#srvConfig').addEventListener('change', () => { fitSrvConfigWidth(); loadPy('srv'); });
 $('#trainCfg').addEventListener('change', e => applyConfigSelection(e.target.value));
 // 每个配置键的中文解释（新增键时记得一起补）
@@ -550,11 +761,9 @@ function bindEvents() {
   es.addEventListener('mcp-status', e => {
     try { applyMcpStatusEvent(JSON.parse(e.data)); } catch (err) { /* 状态刷新不阻断其它事件 */ }
   });
-  es.addEventListener('env-log', e => {
+  es.addEventListener('env-raw', e => {
     const d = JSON.parse(e.data);
-    const box = $('#envLog');
-    box.textContent += d.line + '\n';
-    box.scrollTop = box.scrollHeight;
+    envWrite(d.data || '');
   });
 }
 $('#btnTrainStart').onclick = () => startTrain(false);

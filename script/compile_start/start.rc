@@ -1,0 +1,15 @@
+/*
+ * dlqq-llm WebUI launcher - resource script.
+ *
+ * Embeds the application icon into start.exe so the release package does not
+ * need a separate logo.ico file next to the executable. The icon path is
+ * resolved relative to this .rc file (compile_start_exe.bat runs from this
+ * directory).
+ *
+ * Build with:  windres start.rc -O coff -o start.res
+ *
+ * RULE: keep this file ASCII-only.
+ */
+
+/* Resource id 1 is the primary application icon shown by Explorer. */
+1 ICON "logo.ico"

@@ -70,7 +70,7 @@ def _require_torch():
         print(f"[错误] 当前解释器没有 torch：{sys.executable}")
         print(f"       {type(e).__name__}: {e}")
         print("       请在 WebUI「环境」页给项目 Python 安装 torch / transformers，"
-              "或重新运行 .runtime\\make_python_env.bat")
+              "或重新运行 script\\make_runtime\\make_runtime_env.ps1")
         sys.exit(1)
 
 

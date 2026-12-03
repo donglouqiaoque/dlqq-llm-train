@@ -22,22 +22,70 @@ import mcp_client
 
 from webui_state import *  # noqa: F401,F403
 
+def _log_paths(log_dir):
+    """返回某个页面日志目录下的 .log 文件，按修改时间排序。"""
+    try:
+        names = [f for f in os.listdir(log_dir) if f.endswith(".log")]
+    except OSError:
+        return []
+    return sorted((os.path.join(log_dir, f) for f in names),
+                  key=os.path.getmtime)
+
+
+def migrate_log_layout():
+    """把旧版平铺在 train-logs\\ 下的日志迁到各页面自己的子目录。
+
+    旧版把训练、环境、服务、对话日志都放在 train-logs\\ 根目录，只能靠
+    文件名再筛选；这里一次性迁移，之后每个页面只读自己的目录。
+    """
+    for d in LOG_SUBDIRS:
+        os.makedirs(d, exist_ok=True)
+    try:
+        names = [f for f in os.listdir(LOG_DIR)
+                 if os.path.isfile(os.path.join(LOG_DIR, f))
+                 and f.endswith(".log")]
+    except OSError:
+        return
+    targets = (
+        ("env-install-", ENV_LOG_DIR),
+        ("server-", SERVER_LOG_DIR),
+        ("chat-", CHAT_LOG_DIR),
+        ("sign-", SIGN_LOG_DIR),
+    )
+    for name in names:
+        target = None
+        for prefix, folder in targets:
+            if name.startswith(prefix):
+                target = folder
+                break
+        if target is None and re.search(r"-\d{8}-\d{6}\.log$", name):
+            target = TRAIN_LOG_DIR
+        if target is None:
+            continue
+        src = os.path.join(LOG_DIR, name)
+        dst = os.path.join(target, name)
+        if os.path.exists(dst):
+            continue
+        try:
+            os.replace(src, dst)
+        except OSError:
+            pass
+
+
+def _train_log_paths():
+    """只返回训练日志文件，按修改时间排序。"""
+    return _log_paths(TRAIN_LOG_DIR)
+
+
 def tail_train_log(n=400):
     """取最新一份训练日志的末尾 n 行。
 
-    内存队列被读过就出队了，刷新页面只能补一次；日志同时落盘在 train-logs\，
-    这里直接读文件，刷新多少次都能补回历史。
+    内存队列被读过就出队了，刷新页面只能补一次；日志同时落盘在
+    train-logs\\train\\，这里直接读文件，刷新多少次都能补回历史。
     """
-    try:
-        # 只认训练日志的命名：<配置名>-YYYYmmdd-HHMMSS.log，
-        # 排除 server- / chat- / sign- / browser-open.log 等其它日志
-        names = [f for f in os.listdir(LOG_DIR)
-                 if re.search(r"-\d{8}-\d{6}\.log$", f)]
-    except OSError:
+    paths = _train_log_paths()
+    if not paths:
         return []
-    if not names:
-        return []
-    paths = sorted((os.path.join(LOG_DIR, f) for f in names), key=os.path.getmtime)
     try:
         with open(paths[-1], encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
@@ -48,14 +96,9 @@ def tail_train_log(n=400):
 
 def tail_train_raw(max_bytes=200000):
     """取最新训练日志尾部的原始文本（保留 CR / ANSI），给 xterm 回填。"""
-    try:
-        names = [f for f in os.listdir(LOG_DIR)
-                 if re.search(r"-\d{8}-\d{6}\.log$", f)]
-    except OSError:
+    paths = _train_log_paths()
+    if not paths:
         return ""
-    if not names:
-        return ""
-    paths = sorted((os.path.join(LOG_DIR, f) for f in names), key=os.path.getmtime)
     try:
         with open(paths[-1], "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -65,6 +108,24 @@ def tail_train_raw(max_bytes=200000):
     except OSError:
         return ""
     return data.decode("utf-8", "replace")
+
+
+def tail_env_log_raw(max_bytes=200000):
+    """取最新一份依赖安装日志的原始尾部，给环境页 xterm 回填。"""
+    paths = _log_paths(ENV_LOG_DIR)
+    if not paths:
+        return ""
+    try:
+        with open(paths[-1], "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
 JOB_HANDLE = None
 
 
@@ -262,12 +323,18 @@ class Child:
     def alive(self):
         return self.proc.poll() is None
 
-    def stop(self, timeout=5):
+    def stop(self, timeout=5, tree=False):
         if not self.alive():
             return
         try:
-            self.proc.terminate()
-            self.proc.wait(timeout)
+            if tree:
+                # 停止安装时要杀掉 env_install.py 下面正在下载的 pip 进程树。
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                               capture_output=True)
+                self.proc.wait(timeout)
+            else:
+                self.proc.terminate()
+                self.proc.wait(timeout)
         except subprocess.TimeoutExpired:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
                            capture_output=True)
@@ -329,7 +396,7 @@ def ensure_worker(key, py, config_name):
 
     child = spawn([py, os.path.join(ROOT, "code", "chat_worker.py"),
                    "--config", config_name, "--parent-pid", str(os.getpid())],
-                  f"chat-{config_name}.log", on_line=on_line, stdin_pipe=True)
+                  f"chat/{config_name}.log", on_line=on_line, stdin_pipe=True)
     try:
         msg = q.get(timeout=120)
     except queue.Empty:
@@ -343,7 +410,7 @@ def ensure_worker(key, py, config_name):
 
 
 def detect_nvidia():
-    """查询本机 NVIDIA 显卡和驱动；没有 nvidia-smi 时返回不可用。"""
+    """查询本机 NVIDIA 显卡、驱动和 CUDA 版本；没有 nvidia-smi 时不支持。"""
     exe = "nvidia-smi"
     cmd = [exe, "--query-gpu=name,driver_version", "--format=csv,noheader"]
     try:
@@ -355,40 +422,108 @@ def detect_nvidia():
         line = (r.stdout or "").strip().splitlines()
         line = line[0].strip() if line else ""
         if not line:
-            return {"nvidia": False, "name": "", "driver": "",
+            return {"nvidia": False, "name": "", "driver": "", "cuda": "",
                     "error": (r.stderr or "nvidia-smi 无输出").strip()[-300:]}
         name, _, driver = line.rpartition(",")
+        cuda = ""
+        # nvidia-smi 的 --query-gpu 不接受 cuda_version 字段；从完整头部
+        # 解析 “CUDA Version: 12.8” / “CUDA UMD Version: 13.4”。
+        try:
+            full = subprocess.run(
+                [exe], capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            text = (full.stdout or "") + "\n" + (full.stderr or "")
+            m = re.search(r"CUDA(?: UMD)? Version:\s*([0-9]+(?:\.[0-9]+)?)", text)
+            if m:
+                cuda = m.group(1)
+        except (OSError, subprocess.SubprocessError):
+            pass
         return {"nvidia": True, "name": name.strip(), "driver": driver.strip(),
-                "error": ""}
+                "cuda": cuda, "error": ""}
     except (OSError, subprocess.SubprocessError) as e:
-        return {"nvidia": False, "name": "", "driver": "",
+        return {"nvidia": False, "name": "", "driver": "", "cuda": "",
                 "error": f"{type(e).__name__}: {e}"}
 
 
+def _cuda_num(cuda):
+    """把 12.8 / 13.4 转成可比较的 1208 / 1304。"""
+    m = re.match(r"(\d+)(?:\.(\d+))?", (cuda or "").strip())
+    if not m:
+        return 0
+    return int(m.group(1)) * 100 + int(m.group(2) or 0)
+
+
+def _cuda_index(cuda):
+    """把 12.8 / 13.4 这样的 CUDA 版本转成 cu128 / cu134。"""
+    m = re.match(r"(\d+)(?:\.(\d+))?", (cuda or "").strip())
+    if not m:
+        return ""
+    return "cu%d%d" % (int(m.group(1)), int(m.group(2) or 0))
+
+
 def recommend_torch(gpu, info=None):
-    """按显卡/驱动给出 torch 安装建议；版本可被 UI 文本框覆盖。"""
+    """按显卡实际 CUDA 版本给出 torch 安装建议；版本可被 UI 文本框覆盖。"""
     info = info or {}
     installed = (info.get("torch_version") or "").split("+", 1)[0]
     base_version = installed or "2.14.1"
+    installed_tag = ""
+    tm = re.search(r"\+(cu\d+)", info.get("torch_version") or "")
+    if tm:
+        installed_tag = tm.group(1)
 
-    def rec(index, reason):
+    def rec(index, reason, unsupported=False):
         return {"index": index,
                 "version": base_version,
-                "install": f"{base_version}+{index}",
-                "reason": reason}
+                "install": (f"{base_version}+{index}" if index else ""),
+                "reason": reason,
+                "unsupported": unsupported}
 
     if not gpu.get("nvidia") and not info.get("cuda"):
         return rec("cpu", "未检测到 NVIDIA CUDA 显卡，推荐 CPU 版 torch")
     if info.get("cuda") and not gpu.get("nvidia"):
+        if installed_tag:
+            return rec(installed_tag,
+                       f"当前 torch 使用 {installed_tag}，推荐沿用该 CUDA 版本")
         return rec("cu126", "当前 torch 已检测到 CUDA，推荐 CUDA 12.6 版 torch")
+
+    gpu_name = gpu.get("name") or info.get("gpu") or "NVIDIA GPU"
     driver = (gpu.get("driver") or "").strip()
+    cuda = (gpu.get("cuda") or "").strip()
+    cuda_num = _cuda_num(cuda)
+    # 已安装 torch 时以安装包自带的 +cuXXX 为准，不再用驱动 CUDA 覆盖；
+    # 环境页要填的是“现在实际安装的版本”。
+    if installed_tag:
+        return rec(installed_tag,
+                   f"已安装 torch {info.get('torch_version') or installed_tag}，"
+                   f"沿用安装版本 {installed_tag}")
+    if cuda_num and cuda_num < 1206:
+        return rec("", f"检测到 {gpu_name}（驱动 {driver}，CUDA {cuda}）；"
+                       "低于最低支持 CUDA 12.6，未找到可用的 PyTorch 版本",
+                   unsupported=True)
+    if cuda_num > 1304:
+        return rec("cu134",
+                   f"检测到 {gpu_name}（驱动 {driver}，CUDA {cuda}）；"
+                   "高于最高支持 CUDA 13.4，按 cu134 安装")
+    index = _cuda_index(cuda)
+    if index:
+        return rec(index,
+                   f"检测到 {gpu_name}（驱动 {driver}，CUDA {cuda}），"
+                   f"推荐 CUDA {cuda} 版 torch")
+    if installed_tag:
+        return rec(installed_tag,
+                   f"未读到 nvidia-smi CUDA 版本，沿用已安装 torch 的 {installed_tag}")
+
+    # nvidia-smi 头部没有 CUDA 字段时只能按驱动主版本估算，并明确提示。
     m = re.match(r"(\d+)", driver)
     major = int(m.group(1)) if m else 0
-    gpu_name = gpu.get("name") or info.get("gpu") or "NVIDIA GPU"
     if major >= 570:
-        return rec("cu128", f"检测到 {gpu_name}（驱动 {driver}），推荐 CUDA 12.8 版 torch")
+        return rec("cu128", f"检测到 {gpu_name}（驱动 {driver}），但未读到 CUDA 版本；"
+                            "暂按 CUDA 12.8 估算，请手动确认")
     if major >= 525:
-        return rec("cu126", f"检测到 {gpu_name}（驱动 {driver}），推荐 CUDA 12.6 版 torch")
+        return rec("cu126", f"检测到 {gpu_name}（驱动 {driver}），但未读到 CUDA 版本；"
+                            "暂按 CUDA 12.6 估算，请手动确认")
     return rec("cpu", f"检测到 {gpu_name}，但驱动 {driver or '未知'} 较旧；"
                       "建议更新驱动，或手动填写 CUDA 版本")
 
@@ -453,6 +588,9 @@ def latest_versions(info=None, gpu=None):
 
     # 已知 PyTorch wheel 源；只有真正返回 wheel 的源才会进入下拉框。
     channels = ["cpu", "cu126", "cu128", "cu130", "xpu"]
+    detected_channel = recommend_torch(gpu, info).get("index") or ""
+    if re.fullmatch(r"cu\d+", detected_channel) and detected_channel not in channels:
+        channels.append(detected_channel)
     torch_results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         futures = {

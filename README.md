@@ -44,13 +44,16 @@
 ---
 
 ## 快速开始
-双击 `.runtime\start.bat`，浏览器会自动打开本地控制台（地址形如
+
+源码包首次使用先运行 `script\compile_start\compile_start_exe.bat`（自动模式加 `-ai`），
+生成 `.runtime\start.exe`；发行包已经自带这个入口。
+双击 `.runtime\start.exe`，浏览器会自动打开本地控制台（地址形如
 `http://127.0.0.1:49134/?t=...`）。端口被占用时不会自动换端口，会提示输入新端口，
 直接回车则退出。页面有十个标签：
 
 | 标签 | 用途 |
 |---|---|
-| 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\` |
+| 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
 | 对话 | 选配置，直接打字；回复逐字出现，可随时【停止】 |
 | Agent | 选择支持工具调用的 API 模型；可带 MCP 工具，也可不选工具直接对话 |
 | API | 接入任意 OpenAI 兼容服务，只保存 API Key 的环境变量名 |
@@ -61,13 +64,14 @@
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
 | 版权鸣谢 | 列出前端第三方组件、版本、许可证和本地许可证文件；并鸣谢设计参考 DSH 及附 MIT 许可证 |
 
-> **关掉 `start.bat` 的 cmd 窗口 = 退出**：训练、桥接服务、签名任务都会一起结束。
+> **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
+> 托盘菜单还可以重新打开 WebUI、打开启动日志和安装目录；`.cache\launcher.log` 记录启动输出。
 > 每个模型目录里的权重文件带同名 `.sha256`，可在「签名」页核对后再加载。
 
 局域网里的手机 / 其它电脑可以打开 `http://<本机IP>:49135/`：那是**只读对话页**，
 不需要 token，只能选配置聊天，训练、配置、签名都看不到。第一次启动可能要在
-Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页面就 `start.bat --no-lan`。
+Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页面就 `start.exe --no-lan`。
 
 命令行不再是使用入口：`--config` / `--parent-pid` 这些参数只由 WebUI 内部调用。
 
@@ -81,18 +85,18 @@ Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页
 
 | 项 | 说明 |
 |---|---|
-| WebUI | 不需要系统 Python；`start.bat` 直接用项目运行时启动 |
+| WebUI | 不需要系统 Python；`start.exe` 直接用项目运行时启动 |
 | 训练 / 对话 / 服务 | 也使用同一个项目 Python，不再读取用户自己的 Python |
-| 构建期 | 只有运行 `make_python_env.bat` 时需要一份完整 CPython 3.10+（带 tkinter 不是必需的） |
+| 构建期 | 运行 `script\compile_start\compile_start_exe.bat` 编译入口；重建运行时用 `script\make_runtime\make_runtime_env.ps1` |
 | torch | 2.x；在 WebUI「环境」页安装，可选 PyPI / CUDA 12.6 / CUDA 12.8 |
 | transformers | 5.x；在 WebUI「环境」页和 torch、numpy 一起安装 |
 | 显卡 | 8 GB 显存即可跑默认档位；没有显卡时使用 CPU（会慢很多） |
 
 ### 第一次安装训练依赖
 
-1. 双击 `.runtime\start.bat` 打开 WebUI；
+1. 双击 `.runtime\start.exe` 打开 WebUI；
 2. 切到「环境」页；
-3. 点项目 Python 旁边的【检测环境】：检测芯片类型/驱动版本，并把当前已安装的 Torch / Numpy / transformers 版本填入表单；
+3. 点项目 Python 旁边的【检测环境】：检测芯片类型和 nvidia-smi 报告的 CUDA 版本，读取当前已安装的 Torch / Numpy / transformers 版本；如果 torch 已安装，CUDA 输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8）；未安装时才按实际 CUDA 版本处理；
 4. 安装表单按行填写：
    - **PyTorch**：芯片类型下拉框选硬件后端；驱动版本输入框填数字版本（如 CUDA `12.6`）；
      Torch 库版本可留空 = 最新，也可以手动指定；
@@ -101,49 +105,59 @@ Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页
 5. 点【安装 / 更新训练依赖】，等待 pip 日志结束；已安装且版本相同的库会自动跳过；
 6. 再点一次【检测环境】，确认芯片类型/驱动版本和已安装版本。
 
-检测环境只负责芯片类型/驱动版本和读取当前已安装版本；版本输入框默认留空即安装最新版，
-也可以手动指定。`2.14.1` 只是示例。
+检测环境只负责芯片类型/CUDA 版本和读取当前已安装版本；已安装 torch 时 CUDA 输入框填入安装包自带的 `+cuXXX` 版本（安装 12.8 就填 12.8），不再被驱动 CUDA 覆盖；只有未安装 PyTorch 时才按实际 CUDA 规则处理：
+`nvidia-smi` 报告的 CUDA 低于 12.6 时显示“未安装-未找到可用的PyTorch版本”并禁止安装；
+12.6～13.4 之间按实际版本填入对应通道（如 12.8 → `cu128`、13.2 → `cu132`）；
+高于 13.4 时按最高支持的 `cu134` 填入。不会只映射两个固定版本。版本输入框默认留空即安装最新版，也可以手动指定。`2.14.1` 只是示例。
+PyTorch / Numpy / transformers 三个训练主库不会随发行包分发：`make_release` 会从发行包 Python 中排除它们及其发行信息，并在打包后校验这些目录不存在。
+PyTorch 的 CUDA 包很大，下载时 pip 的原生进度条会直接显示在环境页下方的终端日志里；按钮旁同时显示“安装中…”，需要中断时点【停止安装】。日志区使用 xterm 自己的滚动视口，上下拖动都有效。
+安装日志同时落盘到 `.cache\train-logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失。
 
 Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配置放在「API」页；WebUI 启动时
 和 Python / MCP / 其他 API 一起检测，之后训练、对话、服务启动前不会重复自动检测。
 
 依赖会安装到 `.runtime\python\Lib\site-packages`，也就是 WebUI 自己使用的项目 Python。WebUI 进程本身只 import 标准库，不 import torch，因此安装期间界面仍可用。
 
-`make_python_env` 只会在 `.runtime\python\licenses\` 生成 CPython 与 `ensurepip` 的许可证；同时会把内置 MCP BLE 后端所需的 `bleak` 安装进新运行时。torch、numpy、transformers 是用户自行安装到项目 Python 的依赖，不属于随包分发内容，不收集其许可证；Python 环境目录之外的声明文件由人工维护，make 脚本不创建、不覆盖。
+`script\make_runtime\make_runtime_env.ps1` 只会在 `.runtime\python\licenses\` 生成 CPython 与 `ensurepip` 的许可证；同时会把内置 MCP BLE 后端所需的 `bleak` 安装进新运行时。torch、numpy、transformers 等训练依赖由用户安装到项目 Python，不属于随包分发内容；`make_release` 会把发行包 Python 限定为解释器 + pip/ensurepip + MCP BLE 后端，删除其他用户 site-packages 及其 dist-info，并校验结果。Python 环境目录之外的声明文件由人工维护，make 脚本不创建、不覆盖。
 
 ### 重建项目 Python
 
-运行时缺失或损坏时，双击：
+运行时缺失或损坏时，在 PowerShell 里运行：
 
 ```text
-.runtime\make_python_env.bat
+script\make_runtime\make_runtime_env.ps1
 ```
 
-按提示输入一份完整 CPython 安装目录（包含 `python.exe` 的那一级）。脚本只复制：
+默认从只读样本 `.env\bin\python` 复制一份完整 CPython，并通过 `ensurepip` + pip 安装内置 MCP 的 BLE 依赖 `bleak`（Windows 下连带 `winrt-runtime` / `winrt-Windows.*`）；安装失败会回滚，避免生成无法启动 BLE 后端的运行时。
 
-- 解释器本体；
-- 标准库；
-- `ensurepip`（供「环境」页安装训练依赖）；
-- Windows 运行库。
+- 要指定另一份 CPython 目录，用 `-Source <目录>`；
+- 自动化模式加 `-NoPause` 或 `-Ai`，脚本不会等待按键；
+- 只想换依赖集合时用 `-Packages <pip 包...>`。
 
-随后通过 `ensurepip` + pip 安装内置 MCP 的 BLE 依赖 `bleak`（Windows 下连带
-`winrt-runtime` / `winrt-Windows.*`）；安装失败会中止构建，避免生成无法启动 BLE 后端的运行时。
+脚本只复制解释器本体、标准库、`ensurepip` 和 Windows 运行库；**不会复制**用户
+`site-packages` 里的 torch、numpy、transformers，也不会复制 tkinter/Tcl-Tk。
+重建后训练依赖会丢失，需要重新到「环境」页安装。
 
-自动化调用可加：
+> 如果旧版 `.runtime\python` 没有 `ensurepip`，先运行一次
+> `script\make_runtime\make_runtime_env.ps1`，否则「环境」页无法初始化 pip。
+
+### 打包发行
 
 ```text
-make_python_env.bat <Python目录> autoyes nopause
+script\make_release\make_release_env.ps1
 ```
 
-`autoyes` 会自动确认覆盖，`nopause` 不等待按键。
+脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\start.exe`，
+再生成 `.release\<project_name>-<version>\`：
 
-**不会复制**用户 `site-packages` 里的 torch、numpy、transformers，也不会复制 tkinter/Tcl-Tk；
-`bleak` 由 make 脚本单独安装，不属于训练依赖。
+- `bin\`：启动器、`code`、`web`、`properties`、`.runtime`（精简 Python / Java / MCP jar）和许可证；
+  不包含 README（仓库文档不随安装包分发）；
+- `zip\`：`*-win-x86_64-bin.tar.xz`（没有 `tar.exe` 时回退 zip）；
+- `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定）。
 
-重建后训练依赖会丢失，需要重新到「环境」页安装。`make_python_env` 本身只负责 WebUI 最小运行时，不负责训练环境。
+项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
-> 如果你之前使用的是旧版 `.runtime\python`，它可能没有 `ensurepip`；升级后先运行一次
-> `make_python_env.bat`，否则「环境」页无法初始化 pip。
+自动化模式加 `-NoPause` 或 `-Ai`；只重打包已有入口时加 `-SkipBuild`。
 
 ### 用哪个 Python
 
@@ -155,7 +169,7 @@ make_python_env.bat <Python目录> autoyes nopause
 
 - 不再读取 `properties\*.properties` 的 `python=`；
 - 不再查找 PATH 上的 `python` / `python3` / `py`；
-- 找不到项目运行时，WebUI 直接提示运行 `make_python_env.bat`，不会自动换解释器；
+- 找不到项目运行时，WebUI 直接提示运行 `script\make_runtime\make_runtime_env.ps1`，不会自动换解释器；
 - 训练 / 对话 / 服务 / 签名全部使用同一个项目 Python；
 - 重启 WebUI 后环境检测结果会清空，需要重新检测。
 
@@ -177,7 +191,7 @@ make_python_env.bat <Python目录> autoyes nopause
 ## 训练模型
 ### 在「训练」页训练（唯一入口）
 
-1. 双击 `.runtime\start.bat`，页面默认就在「训练」标签；
+1. 双击 `.runtime\start.exe`，页面默认就在「训练」标签；
 2. **配置**下拉里选一个 `properties\*.properties`（下拉项后面会显示该文件头部的说明）；
 3. **语料**下拉显示 `res\` 下每个语料目录的文件数与体积，仅供核对——实际读哪个目录由配置里的
    `data_path` 决定；
@@ -348,7 +362,7 @@ max_iters=5000
 | `keep_best_checkpoints` | 保留最近 N 个最优 checkpoint；0 = 不保留，-1 = 不限制 |
 | `keep_forced_checkpoints` | 保留最近 N 个强制存档；0 = 不保留，-1 = 不限制 |
 
-例：把 `max_iters` 调到 60000，双击 `.runtime\start.bat`，在「训练」页选 `dlqq_llm`、点【继续训练】
+例：把 `max_iters` 调到 60000，双击 `.runtime\start.exe`，在「训练」页选 `dlqq_llm`、点【继续训练】
 即可接着上次的存档（存档里要有优化器状态）。
 
 ---
@@ -365,7 +379,7 @@ REM 1) 准备考题语料：把 C-Eval / 高考 / 生物 合并成 res\dlqq_exam
 REM    （语料不进仓库，需自行下载并合并）
 
 REM 2) 训练 + 聊天
-REM    双击 .runtime\start.bat，在「训练」页选 dlqq_exam 开始训练
+REM    双击 .runtime\start.exe，在「训练」页选 dlqq_exam 开始训练
 REM    在「对话」页选 dlqq_exam 进行对话
 ```
 
@@ -535,7 +549,7 @@ data_path=res/dlqq_llm
 
 它会做长度过滤、中文占比过滤、按行去重，输出 `pretrain-mix-000.jsonl`、`pretrain-mix-001.jsonl`……
 每个默认 200 MB，**已有文件绝不覆盖**（序号往后顺延）。下载时有进度条，
-结束后会打印「语料目录现在共 N 个文件 / X GB」。下完直接双击 `.runtime\start.bat`，在「训练」页选 `dlqq_llm`。
+结束后会打印「语料目录现在共 N 个文件 / X GB」。下完直接双击 `.runtime\start.exe`，在「训练」页选 `dlqq_llm`。
 
 ---
 
@@ -567,7 +581,7 @@ data_path=res/dlqq_llm
 ### 2. 训练
 
 ```bat
-REM 双击 .runtime\start.bat，在「训练」页选 dlqq_poem
+REM 双击 .runtime\start.exe，在「训练」页选 dlqq_poem
 ```
 
 配置在 `properties\dlqq_poem.properties`，是按实际语料调过的：
@@ -588,7 +602,7 @@ REM 双击 .runtime\start.bat，在「训练」页选 dlqq_poem
 语料是纯正文，所以对话就是**给它一个开头，它往下写**：
 
 ```bat
-REM 双击 .runtime\start.bat，在「对话」页选 dlqq_poem
+REM 双击 .runtime\start.exe，在「对话」页选 dlqq_poem
 ```
 
 ```
@@ -614,7 +628,7 @@ chat_top_k=0
 chat_max_new=200
 ```
 
-`.runtime\start.bat` 的「对话」页和「服务」页加载这个模型时都会读这些值；
+`.runtime\start.exe` 的「对话」页和「服务」页加载这个模型时都会读这些值；
 临时想改，直接在 properties 里改同名项，重新开始一次对话或重开服务即可生效。
 
 ---
@@ -643,13 +657,22 @@ chat_max_new=200
 
 ## 目录结构
 ```
-.runtime\               本地运行时与启动器（python/ 不进版本库）
-  start.bat             双击入口：固定用 .runtime\python\python.exe 起 code\webui.py
-  make_python_env.bat   重建 .runtime\python；可输入系统 Python 路径
-  make_python_env.py
-  logo.ico              快捷方式图标
+script\                 源码构建脚本（构建入口、运行时、发行包）
+  compile_start\        编译 .runtime\start.exe（C 启动器 + 图标）
+  make_runtime\         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
+  make_release\         make_release_env.ps1：生成 .release\dlt-<version>\
+.env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
+.runtime\               本地运行时与构建产物（不进版本库）
+  start.exe             双击托盘入口：用 .runtime\python\python.exe 起 code\webui.py
+  logo.ico              可执行文件/托盘图标
+  logo.png              高分辨率站点图标（/logo.png），由 compile_start 从脚本目录复制
   python\               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（训练依赖由环境页安装）
+  java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
+  default_workspace\    Agent 默认工作区
+licenses\               随包第三方许可证文本
+.release\               发行包输出（bin / zip / exe，不进版本库）
 code\                   所有 Python
+  config\version.json   project_name / version（打开发行包时读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web\                  WebUI 实现模块
     webui_main.py       端口绑定、HTTP 服务、局域网页和退出清理
@@ -707,14 +730,10 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 
 ## 常见问题
 
-**Q：窗口一闪就没了，看不到结果？**
+**Q：双击后没有窗口，也没有托盘图标？**
 
-所有 bat 结尾都有 `pause`，正常情况不会闪退。如果确实闪退，多半是没找到 `python.exe`，
-在终端里运行一次就能看到完整报错：
-
-```bat
-.runtime\start.bat
-```
+`start.exe` 是托盘程序，不会打开命令行窗口。先看右下角通知区域；如果托盘图标都没有，
+多半是启动失败。打开 `.cache\launcher.log` 查看错误，或从终端运行 `start.exe` 后检查该日志。
 
 **Q：提示「运行环境缺少依赖」怎么办？**
 
@@ -723,16 +742,16 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 
 **Q：重建 `.runtime\python` 后训练报缺少依赖？**
 
-`make_python_env` 只重建 WebUI 最小运行时，不包含 torch / numpy / transformers。重建后回到「环境」页
-重新安装训练依赖即可。
+`script\make_runtime\make_runtime_env.ps1` 只重建 WebUI 最小运行时，不包含 torch / numpy /
+transformers。重建后回到「环境」页重新安装训练依赖即可。
 
 **Q：在 IDE 的「运行」按钮里跑，报「读不到键盘输入」？**
 
 那种方式没有可交互的终端，`input()` 直接拿到 EOF，所以没法选编号。两个办法：
 
-1. **双击** `.runtime\start.bat`，在「训练」页选 `dlqq_exam`，正常答题；
+1. **双击** `.runtime\start.exe`，在「训练」页选 `dlqq_exam`，正常答题；
 2. 在 IDE 里直接运行 `code\webui.py` 时，如果端口被占用，没有终端可输入新端口；
-   改用 `.runtime\start.bat` 启动，或先释放端口。
+   改用 `.runtime\start.exe` 启动，或先释放端口。
 
 **Q：训练完想换语料重训，模型名会冲突吗？**
 
@@ -782,7 +801,7 @@ jsonl 会自动找问答字段（`{"text": ...}` 这种单字段的当纯文本�
 3. 页面显示 `http://127.0.0.1:49128/v1`，把这个地址填进 DSH 的模型提供方设置；
 4. 之后每次请求的问答都会实时出现在页面下方的「会话记录」里（来自服务进程输出的
    `@@EV@@` 事件），排错时不用再翻控制台；
-5. 点【停止】关闭服务；关掉 `start.bat` 的窗口时它也会一起退出。
+5. 点【停止】关闭服务；右键托盘图标退出时它也会一起退出。
 
 服务本身是 OpenAI 兼容的：`/v1/models`、`/v1/chat/completions`（支持 `stream`）
 和 `/v1/embeddings`（API 的 embedding 模型）。本地模型在 `stream=true` 时逐字生成并发送；
@@ -863,8 +882,9 @@ MCP 状态，按钮直接显示正确的开关和工具数量，不需要再点�
 和总开关 `mcp_enabled`；切服务器开关或工具后，**只有已经发送过用户消息的会话**才会立即保存。
 只修改 MCP/模型等设置、还没有实际用户消息的空草稿不落盘，也不会出现在会话列表里。关闭总开关
 或某台服务器后，该服务器的 `tools` 不会发送给模型；MCP 进程仍保持常驻，其它会话不受影响。
-多台服务器工具重名时，后端保留先启用的那台，避免模型调用歧义。旧会话只有单个 `server` /
-`tools` 字段时，会自动迁移成一台已启用服务器。新建会话不预先保存空壳；发送第一条用户消息时
+多台服务器工具重名时，后端保留先启用的那台，避免模型调用歧义。新会话默认启用全部
+MCP 服务器，每台服务器首次加载工具后默认全选；旧会话只有单个 `server` / `tools` 字段时，
+会自动迁移成一台已启用服务器。新建会话不预先保存空壳；发送第一条用户消息时
 才创建/保存会话，刷新、切工作区或重启后都能恢复。仅修改 MCP 设置后直接刷新，新草稿的设置会
 按未保存草稿处理，不会生成空会话。
 模型侧工具名统一为 `mcp__<serverName>__<rawName>`（按 DeepSeek 函数名规则规范化，超长时
@@ -964,7 +984,8 @@ Chat 和 Agent 的多个会话可以并行执行：切换会话不会中止正�
 
 打开会话时默认滚动到最新消息，并且只加载最近 5 个**用户轮次**（不是 20 条消息）；
 只有用户主动向上滚动并接近顶部时才继续补更早的一页，打开会话或程序化滚动不会自动补页。
-一整页仍不足一屏时，顶部保留【加载更早消息】按钮，由用户决定是否继续加载。
+一整页仍不足一屏时，顶部保留【加载更早消息】按钮，由用户决定是否继续加载。会话正在运行
+时也可以加载更早历史：只把旧消息前插到当前时间线，正在生成的 live 轮次和滚动位置保持不变。
 消息区右侧是 DSH 风格的居中紧凑轮次刻度：固定间距、可内部滚动、当前轮高亮，点击可跳转到
 对应位置；如果目标轮次尚未加载，会先自动补加载。用户消息在发送时记录完整本地时间，
 并随会话 JSON 持久化。
@@ -1027,7 +1048,7 @@ Ollama 等本地服务可以把环境变量名留空，此时不发送 `Authoriz
 
 ```bat
 set OPENAI_API_KEY=sk-...
-start.bat
+start.exe
 ```
 
 配置后，Chat 下拉会按 `DeepSeek/deepseek-flash（API）` 的形式显示每个模型；工具能力为
@@ -1066,9 +1087,15 @@ Agent 每个模型/工具步骤边界还会把 `messages` 原子写入 `.cache/a
 会话/工作区 JSON 也改为临时文件 + `os.replace` 原子写；进程或电脑关机中断后，重新打开会话会
 显示“上次运行被中断”的提示和【继续执行】按钮，已保存到步骤边界的上下文不会丢；已 accepted
 但未注入的插话会从 sidecar 恢复后再处理新消息。
+Agent 切换模型时，如果实际请求模型和上次不同，会在当前用户消息后追加一条 DSH 风格的
+`[model changed: ...]` notice，并显示为“模型切换”注入卡片；只改思考等级不会追加。
+换模型后旧模型的上下文占用、本轮缓存和本轮 token 不会继续沿用：本轮统计清空，上下文按新
+模型窗口重新估算；会话累计 token 保留，但跨模型时缓存命中率显示“—”。手动压缩时时间线先
+显示“正在压缩”卡片，完成后同一张卡片变成摘要/裁剪结果；手动压缩仅空闲时可执行，运行中
+只能由自动压缩在步骤边界执行。摘要压缩会补注入工作区、当前时间和工作目录下所有
+`AGENTS.md` / `CLAUDE.md`；只裁剪工具结果时不注入这些上下文。
 Agent 输入框支持 `/compact`，也可以从输入框【＋】→「压缩上下文」执行同样的手动压缩。
-注意 Agent 的“输出达到 max_tokens 上限”是单轮输出上限，不是上下文上限。
-输入区不再有“新对话”按钮，统一从左侧栏或收起后的侧栏【＋】新建会话。
+注意 Agent 的“输出达到 max_tokens 上限”是单轮输出上限，不是上下文上限。输入区不再有“新对话”按钮，统一从左侧栏或收起后的侧栏【＋】新建会话。
 输入区工具栏有全屏按钮：全屏复用同一个 textarea，Esc 退出；切会话、切页签、新建会话或发送后
 会自动退出全屏，草稿和附件不会因为切换编辑层而重建。
 输入框文本草稿按会话保存，切换会话会恢复各自的文字、光标和滚动位置；图片/文件上传计数也按
@@ -1085,8 +1112,8 @@ API 模型完成一轮对话后，会显示供应商上报的本轮和会话累�
 归一化处理。Agent 多个工具步骤按 token 加权汇总；没有缓存字段时显示“—”，不显示成 0%。
 会话累计会写入会话 JSON，重新打开会话后仍保留。打开已有会话时，上下文占用圆环、缓存命中率和
 本轮/会话 token 直接恢复最后一次保存的显示状态，不再用当前历史临时估算出不同数值；没有历史
-快照的旧会话会用最后一次真实 `prompt_tokens` 兜底。本地字符级模型和没有缓存统计的 Ollama
-模型不显示 token/命中率。
+快照的旧会话会用最后一次真实 `prompt_tokens` 兜底。Ollama 的 OpenAI 兼容响应不返回
+缓存命中字段，缓存命中显示“—”，不能伪造成 0%；本地字符级模型同样没有 token/命中率统计。
 
 ---
 

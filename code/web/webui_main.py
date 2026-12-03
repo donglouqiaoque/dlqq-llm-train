@@ -76,6 +76,7 @@ def main():
     common.hide_dir(os.path.join(ROOT, ".ai_res"))
     ensure_cache_dir()
     os.makedirs(LOG_DIR, exist_ok=True)
+    webui_runtime.migrate_log_layout()
     mcp_start_all()
     mcp_monitor_start()
 
@@ -99,7 +100,10 @@ def main():
             print(f"[内网] http://{local_ip()}:{a.lan_port}/   （只有对话页）")
             print("[提示] 首次可能需要在 Windows 防火墙里允许 Python 访问专用网络")
 
-    print("[注意] 关掉本窗口 = 退出，所有子进程（训练/服务）一起结束")
+    if os.environ.get("DLQQ_LAUNCHER") == "tray":
+        print("[注意] 右键托盘图标退出，所有子进程（训练/服务）一起结束")
+    else:
+        print("[注意] 关掉本窗口 = 退出，所有子进程（训练/服务）一起结束")
     print("[提示] 关浏览器不影响运行，重新访问上面的地址即可")
     print("=" * 66, flush=True)
 

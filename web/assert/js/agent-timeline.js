@@ -44,6 +44,9 @@ function agentInjectCard(item) {
     (compaction ? ' agent-compaction-step' : '') + kindClass);
   // DSH 的 compaction marker 默认折叠；摘要正文展开后按 Markdown 显示。
   details.open = false;
+  if (item.id) details.dataset.compactionId = String(item.id);
+  const compactionRunning = compaction && item.status === 'running';
+  const compactionFailed = compaction && item.status === 'error';
   const ts = item.ts || nowStamp();
   item.ts = ts;
   details.dataset.ts = ts;
@@ -53,10 +56,13 @@ function agentInjectCard(item) {
   let label = '上下文注入 · ' + (item.label || item.kind || '上下文');
   if (compaction) {
     const mode = item.mode || 'summary';
-    mark = mode === 'prune' ? '✂️' : '🗜️';
-    label = mode === 'prune' ? '工具结果裁剪'
-      : mode === 'trim' ? '历史裁剪'
-        : '上下文压缩';
+    mark = compactionRunning ? '⏳' : (compactionFailed ? '⚠️' :
+      (mode === 'prune' ? '✂️' : '🗜️'));
+    label = compactionRunning ? '上下文压缩'
+      : compactionFailed ? '上下文压缩失败'
+        : mode === 'prune' ? '工具结果裁剪'
+          : mode === 'trim' ? '历史裁剪'
+            : '上下文压缩';
   } else if (item.kind === 'system_prompt') {
     mark = '📄';
     label = '上下文注入 · 系统提示词';
@@ -66,18 +72,23 @@ function agentInjectCard(item) {
   } else if (item.kind === 'tools') {
     mark = '🧰';
     label = '上下文注入 · 工具变更';
+  } else if (item.kind === 'model_switch') {
+    mark = '🔁';
+    label = '上下文注入 · 模型切换';
   }
   filter.appendChild(el('span', 'agent-step-icon', mark));
   filter.appendChild(el('span', 'agent-step-label', label));
   if (compaction) {
     const mode = item.mode || 'summary';
-    const counts = mode === 'summary'
-      ? (item.items
-          ? `已压缩 ${item.items} 项` + (item.tokens ? ` · 约 ${usageTokenLabel(item.tokens)}` : '')
-          : '模型上下文 checkpoint')
-      : (mode === 'prune'
-          ? (item.pruned_items ? `已裁剪 ${item.pruned_items} 项` : '仅裁剪工具结果')
-          : '未生成摘要');
+    const counts = compactionRunning ? (item.tag || '压缩中…')
+      : compactionFailed ? (item.tag || '失败')
+        : mode === 'summary'
+          ? (item.items
+              ? `已压缩 ${item.items} 项` + (item.tokens ? ` · 约 ${usageTokenLabel(item.tokens)}` : '')
+              : '模型上下文 checkpoint')
+          : (mode === 'prune'
+              ? (item.pruned_items ? `已裁剪 ${item.pruned_items} 项` : '仅裁剪工具结果')
+              : '未生成摘要');
     filter.appendChild(el('span', 'agent-inject-tag', counts));
   } else {
     filter.appendChild(el('span', 'agent-inject-tag',
@@ -105,11 +116,28 @@ function agentInjectCard(item) {
   return details;
 }
 
+function agentUpsertInjectCard(out, item) {
+  if (!out || !out.flow || !item || typeof item !== 'object') return null;
+  const id = item.id ? String(item.id) : '';
+  if (id) {
+    const existing = [...out.flow.querySelectorAll('.agent-inject-step')]
+      .find(node => node.dataset.compactionId === id);
+    if (existing) {
+      const fresh = agentInjectCard(item);
+      existing.replaceWith(fresh);
+      return fresh;
+    }
+  }
+  const card = agentInjectCard(item);
+  out.flow.appendChild(card);
+  return card;
+}
+
 function agentRenderInjections(out, items) {
   if (!out || !out.flow) return;
   if (!Array.isArray(items) || !items.length) return;
   items.forEach(item => {
-    if (item && typeof item === 'object') out.flow.appendChild(agentInjectCard(item));
+    if (item && typeof item === 'object') agentUpsertInjectCard(out, item);
   });
 }
 
@@ -402,6 +430,7 @@ function agentEnsureState(id) {
       backgroundRunning: false, backgroundTimer: null,
       workspaceId: '', model: '', server: '', mcpEnabled: true, tools: [],
       mcpServers: {}, mcpInitialized: false,
+      contextModel: '', usageModel: '', sessionUsageModel: '',
       thinking: 'default',
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
@@ -425,9 +454,22 @@ function agentStateRoot(state) {
 function agentSyncState(state) {
   if (!state) return;
   AGENT_HISTORY = state.history;
-  AGENT_CONTEXT_DATA = state.contextData;
-  AGENT_USAGE = state.usage;
-  AGENT_SESSION_USAGE = state.sessionUsage;
+  // 旧模型留下的 last_context / last_usage 不能当成新模型的当前轮统计；
+  // 会话累计 token 保留（跨模型仍有效），但缓存命中率不再混用。
+  AGENT_CONTEXT_DATA = (state.contextData &&
+    (!state.contextData.model || !state.model ||
+     state.contextData.model === state.model)) ? state.contextData : null;
+  AGENT_USAGE = (state.usage &&
+    (!state.usage.model || !state.model ||
+     state.usage.model === state.model) &&
+    (!state.usageModel || !state.model ||
+     state.usageModel === state.model)) ? state.usage : null;
+  let sessionUsage = state.sessionUsage;
+  if (sessionUsage && state.sessionUsageModel && state.model &&
+      state.sessionUsageModel !== state.model) {
+    sessionUsage = { ...sessionUsage, cache_hit: null, cache_measured: false };
+  }
+  AGENT_SESSION_USAGE = sessionUsage;
   AGENT_ABORT = state.abort;
   renderAgentQueue(state);
 }
@@ -750,8 +792,8 @@ function agentShowState(state) {
   if (meta && meta.title) state.title = meta.title;
   agentAttachState(state);
   agentSyncState(state);
-  if (!state.running && state.needsRender) {
-    renderAgentHistory(state);
+  if (state.needsRender) {
+    renderHistoryPreservingLive('agent', state);
     state.needsRender = false;
   }
   fillSessionSelect('agent', state.id);
@@ -895,9 +937,7 @@ function updateAgentThinking() {
   const state = CURRENT_AGENT_SESSION
     ? AGENT_STATES.get(CURRENT_AGENT_SESSION) : null;
   if (state) {
-    AGENT_CONTEXT_DATA = state.contextData;
-    AGENT_USAGE = state.usage;
-    AGENT_SESSION_USAGE = state.sessionUsage;
+    agentSyncState(state);
   } else {
     AGENT_CONTEXT_DATA = null;
     AGENT_USAGE = null;

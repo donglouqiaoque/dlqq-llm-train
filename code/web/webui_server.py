@@ -104,8 +104,10 @@ class Handler(BaseHTTPRequestHandler):
         if ".." in rel:
             self._err(400, "bad path")
             return
-        if rel == "logo.ico":                      # 站点图标用 .runtime 里那张
+        if rel == "logo.ico":                      # 旧页面兼容
             fp = LOGO_PATH
+        elif rel == "logo.png":                    # 高分辨率站点图标
+            fp = LOGO_PNG_PATH
         else:
             fp = os.path.join(WEB_DIR, rel)
         if not os.path.isfile(fp):
@@ -311,6 +313,13 @@ class Handler(BaseHTTPRequestHandler):
                 "webui_python": sys.executable,
                 "system": {"gpu": gpu, "torch_recommend": recommend},
             })
+        elif path == "/api/env/log":
+            c = STATE.get("env_install")
+            self._json({
+                "ok": True,
+                "raw": tail_env_log_raw(),
+                "running": bool(c and c.alive()),
+            })
         elif path == "/api/env/latest":
             py, _ = common.resolve_python(ROOT)
             known = verified_info(py) if py else None
@@ -413,6 +422,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._config_save(body)
             elif path == "/api/env/install":
                 self._env_install(body)
+            elif path == "/api/env/stop":
+                self._env_stop()
             elif path == "/api/train/start":
                 self._train_start(body)
             elif path == "/api/train/stop":
@@ -601,6 +612,17 @@ class Handler(BaseHTTPRequestHandler):
         changed, added = common.save_properties(p, updates)
         self._json({"ok": True, "changed": changed, "added": added})
 
+    def _env_stop(self):
+        """停止正在运行的依赖安装；必须连同 pip 子进程一起结束。"""
+        c = STATE.get("env_install")
+        if not c or not c.alive():
+            STATE["env_install"] = None
+            return self._json({"ok": True, "stopped": False})
+        c.stop(tree=True)
+        STATE["env_install"] = None
+        HUB.push("env-raw", {"data": "\r\n[环境] 安装已停止\r\n"})
+        self._json({"ok": True, "stopped": True})
+
     def _env_install(self, body):
         """用项目内置 Python 安装训练 / 对话依赖。"""
         c = STATE.get("env_install")
@@ -629,13 +651,16 @@ class Handler(BaseHTTPRequestHandler):
             index = suffix
         elif torch_type in ("cpu", "xpu"):
             index = torch_type
-        elif torch_type == "gpu" and index not in ("cu126", "cu128"):
+        elif torch_type == "gpu" and not re.fullmatch(r"cu\d+", index):
             index = recommend_torch(detect_nvidia())["index"]
-        if (index not in ("auto", "cpu", "cu126", "cu128", "cu130", "xpu")
-                and not index.startswith(("https://", "http://"))):
+        if not (index in ("auto", "cpu", "xpu")
+                or re.fullmatch(r"cu\d+", index or "")
+                or index.startswith(("https://", "http://"))):
             return self._err(400, "torch_index 不合法")
         if index == "auto":
             index = recommend_torch(detect_nvidia())["index"]
+        if not index:
+            return self._err(400, "未找到可用的 PyTorch 版本")
         numpy_version = (body.get("numpy_version") or "").strip()
         transformers_version = (body.get("transformers_version") or "").strip()
         for label, value in (("numpy_version", numpy_version),
@@ -677,12 +702,12 @@ class Handler(BaseHTTPRequestHandler):
             args += ["--transformers-version", transformers_version]
         if body.get("no_cache"):
             args.append("--no-cache-dir")
-        name = f"env-install-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        name = f"env/install-{time.strftime('%Y%m%d-%H%M%S')}.log"
         PROBE_CACHE.clear()
         VERIFIED.clear()
         STATE["env_install"] = spawn(
-            args, name,
-            on_line=lambda line: HUB.push("env-log", {"line": line}))
+            args, name, raw=True,
+            on_raw=lambda data: HUB.push("env-raw", {"data": data}))
         self._json({"ok": True, "log": name})
 
     def _train_start(self, body):
@@ -712,7 +737,7 @@ class Handler(BaseHTTPRequestHandler):
             ver = (0, 0)
         if ver < (3, 11):
             return self._err(400, f"Python 版本过低（需要 3.11+）：{info['version']}")
-        log_name = f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        log_name = f"train/{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
         args = [py, os.path.join(ROOT, "code", "train.py"),
                 "--config", os.path.relpath(p, ROOT), "--parent-pid", str(os.getpid())]
         # resume 由界面按钮决定：开始训练=从头，继续训练=接着存档（没有存档时训练脚本会自动从头）
@@ -988,7 +1013,8 @@ class Handler(BaseHTTPRequestHandler):
             if usage:
                 done["usage"] = usage
                 totals = update_session_usage(
-                    _session_id(body.get("session_id")), usage_total, "chat")
+                    _session_id(body.get("session_id")), usage_total, "chat",
+                    model=model)
                 if totals:
                     done["session_usage"] = totals
             self._sse("done", done)
@@ -1063,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             HUB.push("server-log", {"line": line})
 
-        STATE["server"] = spawn(args, f"server-{port}.log", on_line=on_line)
+        STATE["server"] = spawn(args, f"server/{port}.log", on_line=on_line)
         STATE["server_port"] = port
         self._json({"ok": True, "port": port})
 
@@ -1538,6 +1564,20 @@ class Handler(BaseHTTPRequestHandler):
             stored_history = (session.get("model_history")
                               if isinstance(session, dict) else None)
             first_request = not (isinstance(stored_history, list) and stored_history)
+            # DSH 的 model-selection notice：只有实际请求模型变化才补一条 user
+            # notice；thinking 档位变化、首轮和同一模型都不补。
+            previous_request_model = (
+                str(session.get("last_request_model") or "")
+                if isinstance(session, dict) else "")
+            previous_request_model_label = (
+                str(session.get("last_request_model_label") or
+                    previous_request_model)
+                if isinstance(session, dict) else "")
+            model_switch_message = None
+            if (not first_request and previous_request_model and
+                    previous_request_model != model):
+                model_switch_message = _render_model_switch_message(
+                    previous_request_model_label, model_label)
             if isinstance(stored_history, list) and stored_history:
                 msgs = _strip_ui_messages(msgs)
             else:
@@ -1656,12 +1696,16 @@ class Handler(BaseHTTPRequestHandler):
                                     if str(item.get("path") or "").strip()]
                     manual_sections = _runtime_context_sections(
                         manual_workspace, (workspace or {}).get("title") or "")
+                    manual_time = _agent_time_message(manual_workspace)
+                    manual_time_snapshot = str(
+                        manual_time.get("content") or "")
                     additions = []
                     if manual_files:
                         additions.append(_render_instruction_message(
                             manual_files, update=True))
                     additions.append(_render_runtime_context_message(
                         manual_sections, update=True))
+                    additions.append(manual_time)
                     insert_at = compact_meta.get("insert_at")
                     if not isinstance(insert_at, int):
                         insert_at = 1 if (compacted and
@@ -1676,11 +1720,14 @@ class Handler(BaseHTTPRequestHandler):
                         workspace=workspace, workspace_path=manual_workspace,
                         instruction_files=manual_files,
                         instruction_added=bool(manual_files),
+                        runtime_sections=manual_sections,
+                        runtime_added=True,
+                        time_snapshot=manual_time_snapshot,
                         first_request=False) or []
                 else:
                     after = context_tokens(compacted, tools, token_scale)
                 last_context_data = {"used": after, "total": ctx,
-                                     "output": out_budget}
+                                     "output": out_budget, "model": model}
                 saved = save_session_model_history(
                     session_id, compacted,
                     {"last_time_context": (session or {}).get(
@@ -1842,6 +1889,8 @@ class Handler(BaseHTTPRequestHandler):
                             messages[-1], last_user))):
                     messages.append(last_user)
                     added_user = True
+                if model_switch_message is not None:
+                    messages.append(model_switch_message)
                 # 新快照只追加，不删除旧快照；最新快照的正文明确说明它取代
                 # 之前的版本（和 DSH 的 RuntimeContextProjection 一致）。
                 if instruction_added and instruction_message is not None:
@@ -1860,7 +1909,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 messages = list(msgs)
                 messages.insert(0, {"role": "system", "content": system_prompt})
-                # DSH 的顺序是：用户消息在前，随后是工作区指令、runtime-context、时钟。
+                # DSH 的顺序是：用户消息在前，随后是模型切换 notice、工作区指令、
+                # runtime-context、时钟。
+                if model_switch_message is not None:
+                    messages.append(model_switch_message)
                 if instruction_added and instruction_message is not None:
                     messages.append(instruction_message)
                 if runtime_added and runtime_message is not None:
@@ -1929,6 +1981,16 @@ class Handler(BaseHTTPRequestHandler):
                         "added": True,
                         "tag": "工具更新",
                         "note": "MCP 工具列表变化；已注入新增/移除的工具名称。",
+                    })
+                if model_switch_message is not None:
+                    injection_items = list(injection_items or [])
+                    injection_items.append({
+                        "kind": "model_switch",
+                        "label": "模型切换",
+                        "content": model_switch_message.get("content") or "",
+                        "added": True,
+                        "tag": "模型切换",
+                        "note": "实际请求模型变化，已追加模型切换上下文。",
                     })
                 if injection_items:
                     self._sse("inject", {"items": injection_items})
@@ -2171,6 +2233,8 @@ class Handler(BaseHTTPRequestHandler):
                          "tool_catalog_snapshot": tool_catalog_names,
                          "tool_snapshot": tool_snapshot,
                          "last_context": last_context_data,
+                         "last_request_model": model,
+                         "last_request_model_label": model_label,
                          "system_prompt_hash": system_prompt_hash,
                          "tools_schema_hash": tools_schema_hash,
                          "token_scale": token_scale,
@@ -2237,6 +2301,7 @@ class Handler(BaseHTTPRequestHandler):
                 nonlocal messages, context_compacted, last_compaction_summary
                 nonlocal instruction_digest, runtime_sections
                 nonlocal known_instruction_paths
+                nonlocal last_tc, time_snapshot, time_context_at
                 if compacted is messages:
                     return messages
                 context_compacted = True
@@ -2246,22 +2311,78 @@ class Handler(BaseHTTPRequestHandler):
                     instruction_digest = reinjected["instruction_snapshot"]
                     runtime_sections = reinjected["context_snapshot"]
                     known_instruction_paths = reinjected["instruction_paths"]
+                    if reinjected.get("time_snapshot"):
+                        time_snapshot = reinjected["time_snapshot"]
+                        last_tc = time.time()
+                        time_context_at = last_tc
                 summary = str(compact_meta.get("summary") or "")
                 mode = str(compact_meta.get("mode") or "")
                 marker = summary or ("trim:" + mode)
                 if marker != last_compaction_summary:
                     last_compaction_summary = marker
-                    items = [_compaction_injection_item(
+                    compact_item = _compaction_injection_item(
                         summary, auto=True,
                         items=compact_meta.get("items"),
                         tokens=compact_meta.get("tokens"),
                         mode=mode,
                         pruned_items=compact_meta.get("pruned_items"),
-                        pruned_chars=compact_meta.get("pruned_chars"))]
+                        pruned_chars=compact_meta.get("pruned_chars"))
+                    if compact_meta.get("compaction_id"):
+                        compact_item["id"] = compact_meta["compaction_id"]
+                        compact_item["status"] = "done"
+                    items = [compact_item]
                     items.extend(reinjected.get("items") or [])
                     self._sse("inject", {"items": items})
+                elif compact_meta.get("compaction_id"):
+                    # 同一摘要重复出现时 marker 去重会跳过发送，但自动压缩
+                    # 的 running 卡片仍需要终态；只补终态，不重复追加摘要正文。
+                    compact_item = _compaction_injection_item(
+                        summary, auto=True,
+                        items=compact_meta.get("items"),
+                        tokens=compact_meta.get("tokens"),
+                        mode=mode,
+                        pruned_items=compact_meta.get("pruned_items"),
+                        pruned_chars=compact_meta.get("pruned_chars"))
+                    compact_item["id"] = compact_meta["compaction_id"]
+                    compact_item["status"] = "done"
+                    self._sse("inject", {"items": [compact_item]})
                 messages = reinjected["messages"]
                 return messages
+
+            def compact_with_progress(current_messages, context_total,
+                                      output_total, tool_list=None,
+                                      force=False):
+                """自动压缩时先推送 running 卡片，再发送最终摘要/裁剪结果。"""
+                compact_id = "compaction-" + uuid.uuid4().hex[:12]
+                compact_meta = {}
+
+                def started():
+                    self._sse("compaction", {
+                        "id": compact_id,
+                        "status": "running",
+                        "mode": "summary",
+                    })
+
+                try:
+                    compacted = compact_for_context(
+                        api, upstream, current_messages, context_total,
+                        output_total, tool_list, force=force,
+                        meta=compact_meta, scale=token_scale,
+                        on_start=started)
+                except Exception:
+                    self._sse("compaction", {
+                        "id": compact_id, "status": "error",
+                        "mode": "summary",
+                    })
+                    raise
+                if compacted is current_messages:
+                    self._sse("compaction", {
+                        "id": compact_id, "status": "none",
+                        "mode": "summary",
+                    })
+                    return compacted
+                compact_meta["compaction_id"] = compact_id
+                return apply_context_compaction(compacted, compact_meta)
 
             # 初始 user/上下文在进入第一个 step 前也先落 checkpoint。
             checkpoint_agent_runtime()
@@ -2308,14 +2429,9 @@ class Handler(BaseHTTPRequestHandler):
                                  if backend == "openai" else
                                  (ollama.model_context(tag) or 1000000))
                 if backend == "openai":
-                    compact_meta = {}
-                    compacted = compact_for_context(
-                        api, upstream, messages, context_total,
-                        base_output_budget, payload.get("tools"),
-                        meta=compact_meta, scale=token_scale)
-                    if compacted is not messages:
-                        compacted = apply_context_compaction(
-                            compacted, compact_meta)
+                    compacted = compact_with_progress(
+                        messages, context_total, base_output_budget,
+                        payload.get("tools"))
                     payload["messages"] = compacted
                     messages = compacted
                 elif context_tokens(messages, payload.get("tools"),
@@ -2337,14 +2453,9 @@ class Handler(BaseHTTPRequestHandler):
                     payload["max_tokens"] = output_budget
                 if used_now >= max(1024, context_total - 1024):
                     if backend == "openai":
-                        compact_meta = {}
-                        compacted = compact_for_context(
-                            api, upstream, messages, context_total,
-                            output_budget, payload.get("tools"), force=True,
-                            meta=compact_meta, scale=token_scale)
-                        if compacted is not messages:
-                            compacted = apply_context_compaction(
-                                compacted, compact_meta)
+                        compacted = compact_with_progress(
+                            messages, context_total, output_budget,
+                            payload.get("tools"), force=True)
                         payload["messages"] = compacted
                         messages = compacted
                     else:
@@ -2363,6 +2474,7 @@ class Handler(BaseHTTPRequestHandler):
                     "used": used_now,
                     "total": context_total,
                     "output": output_budget,
+                    "model": model,
                 }
                 self._sse("context", last_context_data)
                 if backend == "openai":
@@ -2383,15 +2495,9 @@ class Handler(BaseHTTPRequestHandler):
                                 _is_context_overflow_text(e.body)):
                             overflow_retries += 1
                             before = context_tokens(messages, tools, token_scale)
-                            compact_meta = {}
-                            compacted = compact_for_context(
-                                api, upstream, messages,
-                                openai_model_context(api, upstream),
-                                output_budget, tools, force=True,
-                                meta=compact_meta, scale=token_scale)
-                            if compacted is not messages:
-                                compacted = apply_context_compaction(
-                                    compacted, compact_meta)
+                            compacted = compact_with_progress(
+                                messages, openai_model_context(api, upstream),
+                                output_budget, tools, force=True)
                             messages = compacted
                             if context_tokens(messages, tools, token_scale) < before:
                                 continue
@@ -2411,15 +2517,9 @@ class Handler(BaseHTTPRequestHandler):
                             _is_context_overflow_text(raw)):
                         overflow_retries += 1
                         before = context_tokens(messages, tools, token_scale)
-                        compact_meta = {}
-                        compacted = compact_for_context(
-                            api, upstream, messages,
-                            openai_model_context(api, upstream),
-                            output_budget, tools, force=True,
-                            meta=compact_meta, scale=token_scale)
-                        if compacted is not messages:
-                            compacted = apply_context_compaction(
-                                compacted, compact_meta)
+                        compacted = compact_with_progress(
+                            messages, openai_model_context(api, upstream),
+                            output_budget, tools, force=True)
                         messages = compacted
                         if context_tokens(messages, tools, token_scale) < before:
                             continue
@@ -2508,15 +2608,9 @@ class Handler(BaseHTTPRequestHandler):
                             _is_context_overflow_text(stream_error)):
                         overflow_retries += 1
                         before = context_tokens(messages, tools, token_scale)
-                        compact_meta = {}
-                        compacted = compact_for_context(
-                            api, upstream, messages,
-                            openai_model_context(api, upstream),
-                            output_budget, tools, force=True,
-                            meta=compact_meta, scale=token_scale)
-                        if compacted is not messages:
-                            compacted = apply_context_compaction(
-                                compacted, compact_meta)
+                        compacted = compact_with_progress(
+                            messages, openai_model_context(api, upstream),
+                            output_budget, tools, force=True)
                         messages = compacted
                         if context_tokens(messages, tools, token_scale) < before:
                             continue
@@ -2719,7 +2813,8 @@ class Handler(BaseHTTPRequestHandler):
                     if turn_usage_missing:
                         usage["cache_hit"] = None
                     done["usage"] = usage
-                    totals = update_session_usage(session_id, turn_usage, "agent")
+                    totals = update_session_usage(
+                        session_id, turn_usage, "agent", model=model)
                     if totals:
                         done["session_usage"] = totals
                 if session_id:
@@ -2795,7 +2890,8 @@ class LANHandler(Handler):
     """
 
     server_version = "dlqq-webui-lan/1.0"
-    GET_WHITELIST = ("/", "/chat.html", "/logo.ico", "/api/models", "/api/chat/configs")
+    GET_WHITELIST = ("/", "/chat.html", "/logo.ico", "/logo.png",
+                     "/api/models", "/api/chat/configs")
     POST_WHITELIST = ("/api/chat",)
 
     def _auth(self, qs):
@@ -2815,6 +2911,9 @@ class LANHandler(Handler):
         elif path == "/logo.ico":
             self._send_file(LOGO_PATH,
                             "image/x-icon")
+        elif path == "/logo.png":
+            self._send_file(LOGO_PNG_PATH,
+                            "image/png")
         elif path == "/api/chat/configs":
             self._json({"ok": True, "configs": list_chat_configs(include_api=False)})
         else:

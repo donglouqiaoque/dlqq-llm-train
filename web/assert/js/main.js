@@ -2,7 +2,7 @@
 let chatAbort = null;
 let CHAT_INFO = null;
 let SRV_STARTING = false;
-const HISTORY = [];                       // {role:'user'|'assistant', content}
+let HISTORY = [];                       // {role:'user'|'assistant', content}
 let CHAT_CONTEXT_DATA = null;
 
 function el(tag, cls, text) {
@@ -83,7 +83,8 @@ function chatEnsureState(id) {
     state = {
       id, history: [], contextData: null, usage: null, sessionUsage: null,
       root: null, abort: null, running: false, loaded: false,
-      config: '', thinking: 'default', title: '',
+      config: '', model: '', contextModel: '', usageModel: '',
+      sessionUsageModel: '', thinking: 'default', title: '',
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
@@ -104,9 +105,20 @@ function chatStateRoot(state) {
 function chatSyncState(state) {
   if (!state) return;
   HISTORY = state.history;
-  CHAT_CONTEXT_DATA = state.contextData;
-  CHAT_USAGE = state.usage;
-  CHAT_SESSION_USAGE = state.sessionUsage;
+  CHAT_CONTEXT_DATA = (state.contextData &&
+    (!state.contextData.model || !state.model ||
+     state.contextData.model === state.model)) ? state.contextData : null;
+  CHAT_USAGE = (state.usage &&
+    (!state.usage.model || !state.model ||
+     state.usage.model === state.model) &&
+    (!state.usageModel || !state.model ||
+     state.usageModel === state.model)) ? state.usage : null;
+  let sessionUsage = state.sessionUsage;
+  if (sessionUsage && state.sessionUsageModel && state.model &&
+      state.sessionUsageModel !== state.model) {
+    sessionUsage = { ...sessionUsage, cache_hit: null, cache_measured: false };
+  }
+  CHAT_SESSION_USAGE = sessionUsage;
   chatAbort = state.abort;
 }
 
@@ -165,8 +177,8 @@ function chatShowState(state) {
   if (meta && meta.title) state.title = meta.title;
   chatAttachState(state);
   chatSyncState(state);
-  if (!state.running && state.needsRender) {
-    renderChatHistory(state);
+  if (state.needsRender) {
+    renderHistoryPreservingLive('chat', state);
     state.needsRender = false;
   }
   fillSessionSelect('chat', state.id);
@@ -244,6 +256,28 @@ function renderAgentHistory(state) {
     }
   });
   HISTORY_RENDER_LOCK = false;
+}
+
+function historyLiveNodes(root) {
+  if (!root) return [];
+  return [...root.children].filter(node =>
+    node && !node.classList.contains('history-more') &&
+    node.dataset.historyIndex === undefined);
+}
+
+// 运行中补历史页时只前插旧消息，保留当前 live turn 的 DOM（以及滚动和
+// pending 插话）；否则整体重渲染会把正在输出的回答节点一起清掉。
+function renderHistoryPreservingLive(kind, state) {
+  if (!state) return;
+  const root = kind === 'chat' ? chatStateRoot(state) : agentStateRoot(state);
+  const live = historyLiveNodes(root);
+  if (kind === 'chat') renderChatHistory(state);
+  else renderAgentHistory(state);
+  if (live.length) {
+    const empty = root.querySelector('.empty');
+    if (empty) empty.remove();
+    live.forEach(node => root.appendChild(node));
+  }
 }
 
 function conversationBox(kind) {
@@ -348,8 +382,7 @@ function withProgrammaticScroll(kind, fn) {
 async function loadOlderHistory(kind) {
   const state = conversationState(kind);
   if (!state || HISTORY_RENDER_LOCK || SESSION_LOADING ||
-      state.historyLoading || !state.historyHasMore ||
-      state.running || state.starting) {
+      state.historyLoading || !state.historyHasMore) {
     return false;
   }
   state.historyLoading = true;
@@ -369,8 +402,7 @@ async function loadOlderHistory(kind) {
     const active = conversationState(kind) === state;
     if (active) {
       withProgrammaticScroll(kind, () => {
-        if (kind === 'chat') renderChatHistory(state);
-        else renderAgentHistory(state);
+        renderHistoryPreservingLive(kind, state);
         if (box) box.scrollTop = oldTop + Math.max(0, box.scrollHeight - oldHeight);
       });
       renderConversationRail(kind);
@@ -531,9 +563,12 @@ async function send() {
   }
   state.loaded = true;
   state.config = cfgName;
+  state.model = cfgName;
   state.thinking = ($('#chatThinking') && $('#chatThinking').value) || 'default';
   state.contextData = null;
+  state.contextModel = cfgName;
   state.usage = null;
+  state.usageModel = cfgName;
   chatSyncState(state);
   exitComposerFullscreen('chat');
   composerClearDraft('chat', state);
@@ -596,6 +631,7 @@ async function send() {
         if (ev[1] === 'meta') { CHAT_INFO = data.info; }
         else if (ev[1] === 'context') {
           state.contextData = data;
+          state.contextModel = state.model;
           if (active) {
             chatSyncState(state);
             updateChatContextMeter();
@@ -625,7 +661,11 @@ async function send() {
           flushStreamMarkdown(body, acc);
           if (data.usage) {
             state.usage = data.usage;
-            if (data.session_usage) state.sessionUsage = data.session_usage;
+            state.usageModel = state.model;
+            if (data.session_usage) {
+              state.sessionUsage = data.session_usage;
+              state.sessionUsageModel = state.model;
+            }
             if (active) {
               chatSyncState(state);
               updateChatContextMeter();
@@ -1073,6 +1113,7 @@ async function startupDetect() {
 (async () => {
   updateTorchCategory('', false);   // 默认 CPU：不显示驱动版本输入
   initTrainTerm();            // xterm 必须在回填日志前初始化
+  initEnvTerm();              // 环境页也用 xterm 渲染 pip 原生进度条
   await startupDetect();      // 启动时只检测一次，之后靠用户主动检测
   await loadConfigs();
   await loadApiConfigs();
@@ -1090,11 +1131,13 @@ async function startupDetect() {
   renderSignList();           // 签名页：列出所有标准模型目录及其签名状态
   await syncState();          // 先进来同步一次：训练/服务还在跑就把按钮和状态点亮
   await backfillTrainLog();   // 再把之前的训练日志补回来
+  await backfillEnvLog();     // 环境页安装日志也补回来（刷新/重启浏览器不丢）
   bindEvents();               // 然后才连 SSE，接后续增量
   // 浏览器 bfcache / 会话恢复时重新拉一次日志并确保 SSE 仍在
   window.addEventListener('pageshow', async () => {
     if (!es || es.readyState === 2) bindEvents();
     await backfillTrainLog();
+    await backfillEnvLog();
   });
   setInterval(syncState, 5000);   // 每 5 秒和后端对一次，训练结束后按钮会自动恢复
 })();

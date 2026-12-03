@@ -1,0 +1,139 @@
+Third-party components bundled inside the CPython runtime
+=========================================================
+
+The Windows CPython distribution ships a number of third-party native
+libraries inside its DLL directories. Those libraries are NOT covered by the
+PSF LICENSE (see python\LICENSE.txt) and are licensed to you under their own
+terms, listed below.
+
+The versions below were read back from the interpreter that this package
+actually ships (``python.exe -c "import ssl, sqlite3, zlib"``), not copied
+from upstream documentation.
+
++-----------------+----------------------------------+-----------------+
+| File in DLLs\   | Component                        | License         |
++=================+==================================+=================+
+| libcrypto-3.dll | OpenSSL 3.5.9                    | Apache-2.0      |
+| libssl-3.dll    | OpenSSL 3.5.9                    | Apache-2.0      |
+| libffi-8.dll    | libffi 8 (used by _ctypes)       | MIT             |
+| sqlite3.dll     | SQLite 3.50.4                    | Public Domain   |
+| zlib1.dll (*)   | zlib 1.3.1.zlib-ng (for _zlib)   | Zlib            |
++-----------------+----------------------------------+-----------------+
+
+(*) zlib is linked into python314.dll on this build; it may not appear as a
+    separate file. The license applies either way.
+
+It also uses code compiled into python314.dll itself:
+
+  - expat          (pyexpat.pyd)                 MIT
+  - mpdecimal      (_decimal.pyd)                BSD-2-Clause
+  - bzip2          (_bz2.pyd)                    bzip2-1.0.6
+  - liblzma/XZ     (_lzma.pyd)                   0BSD
+  - zstd           (_zstd.pyd)                   BSD-3-Clause
+  - unicodedata    (unicodedata.pyd)             Unicode 16.0 / License V3
+  - libtommath     (used by _decimal)            Public Domain / BSD
+  - the Windows CRT (vcruntime140*.dll)          Microsoft, redistributable
+                                                            with Python
+
+Full texts
+----------
+
+Apache-2.0 (OpenSSL 3.5.9)
+    The Apache License, Version 2.0 full text is installed as
+    ``..\..\licenses\APACHE-2.0.txt`` at the package root. OpenSSL states
+    that every release carries a LICENSE file at its top level and that
+    Apache-2.0 applies to 3.0 and later:
+    https://www.openssl.org/source/license.html
+
+MIT (libffi, expat)
+    Copyright (c) 1996-2022 Anthony Green, Red Hat, Inc and others.
+    Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and
+    Clark Cooper.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to
+    the following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+    IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Public Domain (SQLite 3.50.4)
+    SQLite is in the Public Domain. No restrictions apply.
+    https://www.sqlite.org/copyright.html
+
+Zlib (zlib 1.3.1)
+    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler.
+
+    This software is provided 'as-is', without any express or implied
+    warranty. In no event will the authors be held liable for any damages
+    arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not
+       be misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source
+       distribution.
+
+bzip2-1.0.6 (libbzip2)
+    The full text ships inside ``python\LICENSE.txt`` (section "bzip2").
+
+0BSD (XZ Utils / liblzma)
+    Permission to use, copy, modify, and/or distribute this software for
+    any purpose with or without fee is hereby granted.
+
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+    WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+    WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR
+    BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR
+    ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+    WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+    ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+    SOFTWARE.
+
+BSD-3-Clause (zstd)
+    Copyright (c) Meta Platforms, Inc. and affiliates.
+    The full BSD-3-Clause text is installed as
+    ``..\..\licenses\BSD-3-CLAUSE.txt`` at the package root.
+
+BSD-2-Clause (mpdecimal)
+    Copyright (c) 2008-2024 Stefan Krah. All rights reserved.
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
+
+Unicode 16.0 (unicodedata)
+    Copyright (c) 1991-2026 Unicode, Inc. All rights reserved.
+    The full Unicode License V3 text is installed as
+    ``..\..\licenses\UNICODE-LICENSE.txt`` at the package root.
+    https://www.unicode.org/license.txt
+
+Microsoft Visual C++ Runtime (vcruntime140.dll, vcruntime140_1.dll)
+    Redistributable with applications built using Visual Studio, as
+    permitted by the Microsoft Visual Studio license terms.
+    https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

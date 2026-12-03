@@ -1,0 +1,174 @@
+NOTICE files of Apache components
+=================================
+
+Several Apache-2.0 components bundled in libs\ carry their own NOTICE file
+inside the jar (META-INF\NOTICE). Those embedded copies remain authoritative.
+This file consolidates the attribution notices that must be preserved when
+redistributing the bundle.
+
+Apache POI 6.0.0
+----------------
+Apache POI
+Copyright 2003-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+This product contains parts that were originally based on software from BEA.
+Copyright (c) 2000-2003, BEA Systems, <http://www.bea.com/> (dead link),
+which was acquired by Oracle Corporation in 2008.
+<http://www.oracle.com/us/corporate/Acquisitions/bea/index.html>
+<https://en.wikipedia.org/wiki/BEA_Systems>
+Note: The ASF Secretary has on hand a Software Grant Agreement (SGA) from
+BEA Systems, Inc. dated 9 Sep 2003 for XMLBeans signed by their EVP/CFO.
+
+This product contains W3C XML Schema documents. Copyright 2001-2003 (c)
+World Wide Web Consortium (Massachusetts Institute of Technology, European
+Research Consortium for Informatics and Mathematics, Keio University)
+
+This product contains the chunks_parse_cmds.tbl file from the vsdump program.
+Copyright (C) 2006-2007 Valek Filippov (frob@df.ru)
+
+This product contains parts of the eID Applet project
+<http://eid-applet.googlecode.com> and <https://github.com/e-Contract/eid-applet>.
+Copyright (c) 2009-2018
+FedICT (federal ICT department of Belgium), e-Contract.be BVBA
+(https://www.e-contract.be), Bart Hanssens from FedICT
+
+ExceptionUtils is derived from `scala.util.control.NonFatal` in scala-library
+which was released under the Apache 2.0 license.
+
+Copyright (c) 2002-2023 EPFL
+Copyright (c) 2011-2023 Lightbend, Inc.
+
+Scala includes software developed at
+LAMP/EPFL (https://lamp.epfl.ch/) and
+Lightbend, Inc. (https://www.lightbend.com/).
+
+Apache Batik 1.20
+-----------------
+Apache Batik
+Copyright 2000-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+This product includes software developed by
+The World Wide Web Consortium (https://www.w3.org/).
+
+Apache PDFBox 3.0.8
+-------------------
+Apache PDFBox
+Copyright 2002-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+Apache XMLBeans 5.4.1
+---------------------
+Apache XMLBeans
+Copyright 2004-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+Apache Log4j API 2.26.1
+-----------------------
+Apache Log4j API
+Copyright 1999-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+Apache XmlGraphics Commons 2.12
+-------------------------------
+Apache XmlGraphics Commons
+Copyright 2006-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+Apache Commons (Codec, Collections4, Compress, IO, Lang3, Logging, Math3)
+-------------------------------------------------------------------------
+Apache Commons
+Copyright 2001-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+FlatLaf 3.8
+-----------
+FlatLaf
+Copyright 2019-2025 FormDev Software GmbH
+
+Licensed under the Apache License, Version 2.0.
+
+Gson 2.15.0
+-----------
+Gson
+Copyright 2008 Google Inc.
+
+Licensed under the Apache License, Version 2.0.
+
+java-diff-utils 4.18
+--------------------
+java-diff-utils
+Copyright 2009-2025 java-diff-utils contributors
+
+Licensed under the Apache License, Version 2.0.
+
+zip4j 2.11.6
+------------
+Zip4j
+Copyright 2010 Srikanth Reddy Lingala
+
+Licensed under the Apache License, Version 2.0.
+
+SparseBitSet 1.3
+----------------
+SparseBitSet
+Copyright Zaxxer.com / Brett Wooldridge
+
+Licensed under the Apache License, Version 2.0.
+
+error_prone_annotations 2.50.0
+------------------------------
+error-prone annotations
+Copyright 2014 The Error Prone Authors
+
+Licensed under the Apache License, Version 2.0.
+
+xml-apis 1.4.01 / xml-apis-ext 1.3.04
+-------------------------------------
+Apache XML Commons
+Copyright 1999-2006 The Apache Software Foundation
+
+The DOM interfaces are covered by the W3C License, the SAX interfaces by the
+SAX License, the remainder by the Apache License 2.0. Upstream copies:
+  http://www.w3.org/TR/2004/REC-DOM-Level-3-Core-20040407/java-binding.zip
+  https://www.saxproject.org/copying.html
+
+Apache FontBox 3.0.8
+--------------------
+Apache FontBox
+Copyright 2002-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+JNA 5.19.1 / JNA Platform 5.19.1
+--------------------------------
+Java Native Access (JNA)
+Copyright (c) Timothy Wall and contributors
+
+JNA is dual licensed under Apache-2.0 or LGPL-2.1-or-later; this project
+uses the Apache-2.0 option. The jars embed META-INF\LICENSE with both
+options.
+
+jSerialComm 2.11.4
+------------------
+jSerialComm
+Copyright (c) Fazecast, Inc. and contributors
+
+jSerialComm is dual licensed under LGPL-3.0 or Apache-2.0; this project
+uses the Apache-2.0 option.

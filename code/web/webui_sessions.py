@@ -958,6 +958,9 @@ def save_session(body):
         "last_context": ((old or {}).get("last_context")
                          if isinstance((old or {}).get("last_context"), dict)
                          else None),
+        "last_request_model": (old or {}).get("last_request_model"),
+        "last_request_model_label": (old or {}).get("last_request_model_label"),
+        "usage_model": (old or {}).get("usage_model"),
         "usage_totals": (old or {}).get("usage_totals"),
         "last_time_context": (old or {}).get("last_time_context"),
         # 仿 DSH tokenMeter 的 provider usage 校准系数；普通保存不能覆盖。

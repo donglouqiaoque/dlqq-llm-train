@@ -48,9 +48,14 @@
    deleting, unpacking, bulk cleanup, starting the WebUI or the bridge server, or building the
    runtime. Read-only checks, syntax/static checks and doc edits are fine.
 6. **`.bat` files must stay pure ASCII**; `.py` / `.properties` / `.md` / `.html` / `.js` / `.css`
-   are UTF-8 without BOM; text files use CRLF on Windows.
-7. **Fixed entry/build script locations**: keep them under `.runtime/`; do not scatter
-   `.bat` / `.ps1` / `.py` files into the project root or other directories.
+   are UTF-8 without BOM; text files use CRLF on Windows. AI-created temporary scripts/diagnostics
+   must go under `.ai_res\script`, temporary output under `.ai_res\temp`; **never write them into
+   `.cache`**, which is only for runtime cache data.
+7. **Fixed entry/build script locations**: source build scripts live under `script\`
+   (`compile_start\` builds the C launcher, `make_runtime\` rebuilds the runtime,
+   `make_release\` builds the release package); `.runtime\` holds only build output and the
+   bundled runtime. Do not scatter `.bat` / `.ps1` / `.py` files into the project root or other
+   directories.
 8. **No hard-coded local paths** in docs or comments; examples must stay generic.
 9. **Weights and corpora stay out of the repo**: `model/*` and `res/*` are ignored. Weights are
    published in `dlqq-llm-model` as `model\<name>\` standard HF directories plus weight-file
@@ -129,14 +134,26 @@
 ## 2. Layout (current architecture)
 
 ```
-Everything except the .runtime\ launcher and bundled interpreter lives under code\ and web\.
-.runtime/               local runtime and launcher (python/ is gitignored)
-  start.bat             double-click entry: always .runtime\python\python.exe → runs code\webui.py
-  make_python_env.bat   rebuilds .runtime\python; prompts for a system Python path
-  make_python_env.py
-  logo.ico              shortcut icon
+Everything except the source build scripts under script\, and the build output and bundled
+runtime under .runtime\, lives under code\ and web\.
+script/                 source build scripts
+  compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png: builds .runtime\start.exe
+  make_runtime/         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
+  make_release/         make_release_env.ps1: produces .release\dlt-<version>\
+.env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
+.runtime/               local runtime and build output (not in git)
+  start.exe             double-click tray entry: always .runtime\python\python.exe → runs code\webui.py
+  logo.ico              executable / tray icon
+  logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
   python/               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (build output, not in git)
+  java/ libs/           Java runtime and dependency jars for the built-in MCP server
+  dlqq_mcp_server.jar   built-in MCP server
+  default_workspace/    default Agent workspace
+  mingw64/              MinGW-w64 used to build start.exe (build output)
+.release/               release output (bin / zip / exe, not in git)
+licenses/               bundled third-party license texts
 code/                   all Python
+  config/version.json   project_name / version (read by the release script)
   webui.py              local web service entry: sets module path and calls main
   web/                  WebUI implementation modules
     webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
@@ -194,38 +211,62 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 ## 3. Startup chain and process model
 
 ```
-.runtime\start.bat
-  └─ .runtime\python\python.exe code\webui.py    ← foreground; stdlib + ensurepip + bleak, never imports torch
-       ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
-       ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
-       ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
-       ├─ child .runtime\python\python.exe code\env_install.py ... (Environment-tab install)
-       └─ child .runtime\python\python.exe code\model_signature.py --mode compute|verify --parent-pid <webui_pid>
+script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
+  └─ .runtime\start.exe
+       └─ .runtime\python\python.exe code\webui.py    ← foreground; stdlib + ensurepip + bleak, never imports torch
+            ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\env_install.py ... (Environment-tab install)
+            └─ child .runtime\python\python.exe code\model_signature.py --mode compute|verify --parent-pid <webui_pid>
 ```
 
+- **Launcher build**: `start.exe` is a C launcher that locates the project root, starts the bundled
+  Python and forwards command-line arguments. A source checkout must first run
+  `script\compile_start\compile_start_exe.bat`; release packages already contain the executable.
 - **No user-facing CLI**: docs must not advertise command-line usage. `--config` / `--parent-pid` /
   `--events` are an **internal protocol** between the WebUI and its children; no compatibility promise.
 - **Single interpreter**: the WebUI, training, chat, bridge, signature and environment installer all
   use `.runtime\python\python.exe`; `common.resolve_python()` no longer reads `properties\python=`
-  and never falls back to PATH. If missing, it tells the user to run `make_python_env.bat`.
+  and never falls back to PATH. If missing, it tells the user to run
+  `script\make_runtime\make_runtime_env.ps1`.
 - **Dependency install**: the bundled Python ships the standard library + `ensurepip` plus `bleak`
   for the built-in MCP BLE backend; the Environment tab runs `code\env_install.py` to install training /
   chat dependencies into the same project Python. Users are not told to install a separate system Python. `torch_type` may be
   The form has three rows: PyTorch / Numpy / transformers. The PyTorch chip-type dropdown lists the
-  actually supported hardware backends (CPU / GPU NVIDIA / AMD / Apple / XPU); the driver-version
+  actually supported hardware backends (CPU / GPU NVIDIA / AMD / Apple / XPU); the CUDA-version
   input takes a numeric version (CUDA 12.6 / ROCm 6.2), and the Torch library version is separate.
-  `cu126` and similar tags are internal mappings only. Detect environment handles the chip type/driver
-  version and reads installed versions into the form; installation skips already-installed
-  libraries with the same version. The WebUI detects Python and API models once at startup.
+  `cu126` and similar tags are internal mappings only. Detect environment handles the chip type/CUDA
+  version and reads installed versions into the form. If torch is installed, the CUDA field follows
+  the installed `+cuXXX` build (12.8 stays 12.8 even when the driver reports a newer CUDA). Only when
+  torch is not installed does it prefer the actual CUDA version reported in the `nvidia-smi` header
+  (for example 12.8 / 13.4), building the matching `cu128` / `cu134` channel from the actual
+  major/minor version instead of only mapping two fixed versions. Below 12.6 the Environment page
+  shows “未安装-未找到可用的PyTorch版本” and disables installation; 12.6–13.4 uses the actual
+  `cuNNN`; above 13.4 is clamped to the highest supported `cu134`. `make_release` limits the release
+  Python to the interpreter, pip/ensurepip and the MCP BLE backend; every other site-packages entry
+  (including torch / numpy / transformers and all transitive dependencies) is removed and the
+  whitelisted packages are import-checked. Training deps stay only in the local `.runtime\python`.
+  README / AGENTS files are not copied into the release; only LICENSE and THIRD-PARTY-NOTICES.txt
+  are. The project copyright notice is at the top of LICENSE; there is no separate COPYRIGHT file.
+  Installation skips already-installed libraries with the same version. The install log is written to
+  `.cache\train-logs\env\install-*.log` and restored with `GET /api/env/log` after an SSE disconnect or
+  browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
+  directly, without a custom progress bar or heartbeat log. Logs are split per page:
+  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI detects Python and API models
+  once at startup. The Train and Environment xterms use a fixed viewport and scroll through xterm's
+  own `.xterm-viewport`; the outer `.xterm-log` no longer adds a second scroll layer, avoiding
+  one-direction-only scrollbar dragging.
   Training, chat, and server start do not auto-detect again; only the manual Detect models /
   Detect environment buttons refresh them. Ollama is an API config on the API tab.
-- **Lifecycle**: closing the cmd window of `start.bat` means exit — children are `terminate()`d,
-  and `taskkill /F /T` is the fallback after 5 seconds. **Closing the browser tab is not an exit**;
-  training keeps running and you can simply reopen the URL.
+- **Lifecycle**: `start.exe` is a tray application and creates no console window. Right-click the
+  tray icon → Exit to stop everything — children are `terminate()`d, and `taskkill /F /T` is the
+  fallback after 5 seconds. **Closing the browser tab is not an exit**; training keeps running and
+  you can simply reopen the URL. Startup output goes to `.cache\launcher.log`.
 - **Watchdog**: children poll `--parent-pid` every 3 s via `ctypes` `WaitForSingleObject` on the
   parent handle and call `os._exit(1)` when the parent is gone (protects against a hard-killed webui).
 - **Job Object**: children also join a `KILL_ON_JOB_CLOSE` job, so when the webui process dies the
-  kernel kills every process in the job — even if the cmd window is force-closed mid-run.
+  kernel kills every process in the job — even if the tray process is force-killed mid-run.
 - **Ports**: the console defaults to `127.0.0.1:49134`; if busy it does **not** switch ports
   silently — it asks for a new port, and an empty Enter exits (`--port` behaves the same way).
   The LAN read-only chat page defaults to `0.0.0.0:49135` (`--lan-port` changes it, `--no-lan`
@@ -238,7 +279,8 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA plus `system.torch_recommend` GPU/driver recommendation) |
+| GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA and `system.torch_recommend` GPU/driver recommendation) |
+| GET | `/api/env/log` | return the raw tail of the latest install log under `train-logs\env\` (preserving `\r` / ANSI) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
 | GET | `/api/configs` | config list with parsed key/values |
@@ -269,15 +311,16 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
-| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot” tag; compaction summaries also arrive as `inject.items` with `kind=compaction`; `steer` reports an interjection delivered at a step boundary |
+| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
 | GET | `/api/train/status` `train/log` | training state and incremental log |
 | GET | `/api/server/status` | bridge state and port |
-| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-log` / `mcp-status`; `train-raw` keeps `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
+| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
 | POST | `/api/config/save` | line-level value update (keeps comments/order), backs up first |
-| POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; legacy `torch_index=cpu|cu126|cu128|xpu|auto` remains supported; output via `env-log` |
+| POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / a wheel index URL; raw output via `env-raw` |
+| POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
 | POST | `/api/train/start` `train/stop` | start / stop the training child |
 | POST | `/api/chat` | chat, returns SSE: `context` / `meta` / `reasoning` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals |
 | POST | `/api/server/start` `server/stop` | start / stop the bridge child |
@@ -288,7 +331,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
   Successful embeddings become `server-embedding` and are summarized in the Vectors tab.
 - SSE frames are `data: <json>\n\n`; one thread per connection, so new long-lived endpoints
   must consider the thread budget.
-- **LAN port** (`LANHandler`) only allows `GET /`, `/chat.html`, `/logo.ico`, `/libs/*`,
+- **LAN port** (`LANHandler`) only allows `GET /`, `/chat.html`, `/logo.ico`, `/logo.png`, `/libs/*`,
   `/assert/*`, `/api/models`, `/api/chat/configs` and `POST /api/chat`; everything else returns 403.
   `POST /api/chat` only accepts a `config` that appears in the config list. Changing LAN endpoints
   means updating `web/chat.html` too.
@@ -321,6 +364,10 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 | `max_vocab` / `val_frac` | vocabulary cap / tail validation split |
 
 ## 6. Runtime behaviour (understand before editing)
+
+**Training log restore**: `/api/train/log` only reads training logs under `train-logs\train\`;
+environment, server, chat and sign logs live under `train-logs\env\` / `server\` / `chat\` /
+`sign\`. Each page reads only its own directory instead of guessing by filename in a flat directory.
 
 **Data pipeline**: read in 4M-char chunks → `np.bincount` frequency count → keep top `max_vocab`
 chars → `searchsorted` encode to uint16 cache → train via `np.memmap` random reads. Memory does not
@@ -383,13 +430,22 @@ shown through `inject.items` (`kind=compaction`) as a DSH-style marker: collapse
 compacted item count and estimated tokens; expanding renders the summary as Markdown. Manual
 `/compact` shows the same marker. Tool-result pruning and history trimming use the same marker
 family but render “tool-result pruning” / “history trimming”; only `prune` skips the summary,
-keeps context snapshots, and does not re-inject AGENTS/runtime context. Agent's composer accepts `/compact`, and the
+keeps context snapshots, and does not re-inject AGENTS/runtime context. Summary compaction
+re-injects the workspace, current time, and every `AGENTS.md` / `CLAUDE.md` under the working
+directory; tool-result-only pruning does not. Manual compaction first shows a “compacting” card
+and updates that same card with the result; it is available only while idle, while automatic
+compaction still runs at step boundaries. Agent's composer accepts `/compact`, and the
 same manual compaction is reachable from **＋ → Compact context**. Agent's `max_tokens` defaults to
 256K (a model output field wins, bounded by context); it is a per-response output cap, not the
-context limit. A status bar below the Chat / Agent composer shows an estimated context ring, cache
-hit rate, and current-turn / session input-output tokens. All three items stay visible and show “—”
-when data is unavailable; a config refresh or model switch must not clear the current session's
-statistics. Clicking an item opens details and the output cap is no longer always shown. Images use
+context limit. A status bar below the Chat / Agent composer shows an estimated context ring, the
+current-turn and session cache hit rates side by side, and current-turn / session input-output
+tokens. All three items stay visible and show “—” when data is unavailable; a config refresh or
+model switch must not clear the current session's statistics. Switching the actual Agent model
+appends a DSH-style `[model changed: ...]` context and shows a model-switch card; thinking-only
+changes do not. After a model switch the old model's current-turn context/cache/token values are
+cleared and re-estimated against the new window; session token totals remain, but a cross-model
+cache hit rate shows “—”. Ollama exposes no cache-hit fields, so cache hit shows “—” rather than a
+fabricated 0%. Clicking an item opens details and the output cap is no longer always shown. Images use
 a fixed visual-token estimate rather than base64 character count. Streaming answers are parsed as
 Markdown with about 100 ms throttling (KaTeX is skipped during streaming and math shows literal
 `$...$`), then fully rendered when the turn ends.
@@ -398,7 +454,7 @@ tokens: input, output, cached-hit / uncached input and cache hit rate. The rate 
 cache read / (uncached input + cache read + cache write). It normalizes DeepSeek's
 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` and OpenAI's
 `prompt_tokens_details.cached_tokens`; Agent steps are weighted by tokens, missing cache fields
-show “—”, and local/Ollama models without cache stats show nothing. Session totals are persisted in
+show “—”, and local/Ollama models without cache stats show “—” rather than a fake 0%. Session totals are persisted in
 the session JSON under `usage_totals` and survive reopening. Non-Ollama API streams try
 `stream_options.include_usage` and retry once without it when the proxy rejects the option.
 
@@ -437,7 +493,9 @@ server id list, and `mcp_tools` stores each server's tool selection. The compose
 enable A while disabling B and uses a “tool source” selector to edit one server's tools at a
 time. Sending passes the enabled server list and the merged tool names to `/api/agent/chat`; the
 backend pulls tools from every enabled server and routes each call back to the owning server.
-When two enabled servers expose the same tool name, the first enabled server wins. With the
+When two enabled servers expose the same tool name, the first enabled server wins. A new session
+enables every configured MCP server and selects all tools after each server's first tool load; old
+sessions with only the single `server` / `tools` fields are migrated to one enabled server. With the
 master switch or a specific server off, its tools are neither sent nor executed while MCP
 processes stay resident; enabled-but-zero-tools also sends no `tools`, and the two states are
 stored separately. Server/tool changes are saved immediately only for a session that has already
@@ -600,8 +658,9 @@ scrolls to the latest message and loads only the newest 5 **user turns** (not 20
 pages load only after the user scrolls upward (`scrollTop` decreasing, near the top) using
 `history_before`. Programmatic scrolling (opening a session, preserving position after a page load,
 turn jumps) is guarded by `programmaticScroll` and never auto-loads. When the initial page is
-shorter than the viewport a **Load earlier messages** button stays at the top. Saves merge with
-`history_start`. The right edge is a DSH-style centered compact turn rail with fixed spacing,
+shorter than the viewport a **Load earlier messages** button stays at the top. Older pages can also
+load while a turn is running: only older rows are prepended, preserving the live turn DOM and scroll
+position. Saves merge with `history_start`. The right edge is a DSH-style centered compact turn rail with fixed spacing,
 internal scrolling, an active-turn highlight, and click-to-jump that loads older pages first when
 needed. User messages store their full local send time in `ts`, persisted in the session JSON; the
 backend strips UI-only fields before sending to the model. The composer has no “New chat” button;

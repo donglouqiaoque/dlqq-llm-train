@@ -42,9 +42,11 @@
    启动 WebUI 或桥接服务、构建运行环境，一律交给用户。AI 只做只读检查、语法与静态检查、
    文档改动。
 6. **`.bat` 只能出现 ASCII**；`.py` / `.properties` / `.md` / `.html` / `.js` / `.css` 用 UTF-8 无 BOM；
-   Windows 下文本文件统一 CRLF。
-7. **入口/构建脚本位置固定**：统一放 `.runtime/`；不要把 `.bat` / `.ps1` / `.py` 散落到
-   工程根目录或其它目录。
+   Windows 下文本文件统一 CRLF。AI 自己的临时脚本/诊断文件必须放 `.ai_res\script`，
+   临时输出放 `.ai_res\temp`；**禁止写入 `.cache`**，`.cache` 只放程序运行时缓存。
+7. **入口/构建脚本位置固定**：源码构建脚本统一放 `script\`（`compile_start\` 编译 C 启动器、
+   `make_runtime\` 重建运行时、`make_release\` 打发行包）；`.runtime\` 只放构建产物和随包运行时。
+   不要把 `.bat` / `.ps1` / `.py` 散落到工程根目录或其它目录。
 8. **禁止硬编码本机路径**：文档与注释里的示例只能是通用形式。
 9. **权重与语料不进版本库**：`model/*`、`res/*` 均被忽略；权重发布在 `dlqq-llm-model`
    （`model\<名字>\` 标准 HF 目录与权重文件同名 `.sha256` 成对），语料备份在 `dlqq-llm-dataset`。
@@ -102,14 +104,25 @@
 ## 二、目录结构（当前架构）
 
 ```
-除 .runtime\ 的启动器和随包解释器外，其余都在 code\ 与 web\ 里。
-.runtime/               本地运行时与启动器（python/ 被 gitignore）
-  start.bat             双击入口：固定用 .runtime\python\python.exe 运行 code\webui.py
-  make_python_env.bat   重建 .runtime\python；可输入系统 Python 路径
-  make_python_env.py
-  logo.ico              快捷方式图标
+除 script\ 的源码构建脚本和 .runtime\ 的构建产物外，其余都在 code\ 与 web\ 里。
+script/                 源码构建脚本
+  compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png：编译 .runtime\start.exe
+  make_runtime/         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
+  make_release/         make_release_env.ps1：生成 .release\dlt-<version>\
+.env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
+.runtime/               本地运行时与构建产物（不进版本库）
+  start.exe             双击托盘入口：固定用 .runtime\python\python.exe 运行 code\webui.py
+  logo.ico              可执行文件/托盘图标
+  logo.png              高分辨率站点图标（/logo.png），compile_start 从脚本目录复制
   python/               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（构建产物，不进版本库）
+  java/ libs/           内置 MCP 服务器的 Java 运行时和依赖 jar
+  dlqq_mcp_server.jar   内置 MCP 服务器
+  default_workspace/    Agent 默认工作区
+  mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
+.release/               发行包输出（bin / zip / exe，不进版本库）
+licenses/               随包第三方许可证文本
 code/                   所有 Python
+  config/version.json   project_name / version（发行包脚本读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web/                  WebUI 实现模块
     webui_main.py       端口绑定、HTTP 服务、局域网页、退出清理
@@ -166,36 +179,55 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 ## 三、启动链路与进程模型
 
 ```
-.runtime\start.bat
-  └─ .runtime\python\python.exe code\webui.py    ← 前台运行；标准库 + ensurepip + bleak，不 import torch
-       ├─ 子进程 .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
-       ├─ 子进程 .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
-       ├─ 子进程 .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
-       ├─ 子进程 .runtime\python\python.exe code\env_install.py ...（环境页安装依赖）
-       └─ 子进程 .runtime\python\python.exe code\model_signature.py --mode compute|verify --parent-pid <webui_pid>
+script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
+  └─ .runtime\start.exe
+       └─ .runtime\python\python.exe code\webui.py    ← 前台运行；标准库 + ensurepip + bleak，不 import torch
+            ├─ 子进程 .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\python\python.exe code\env_install.py ...（环境页安装依赖）
+            └─ 子进程 .runtime\python\python.exe code\model_signature.py --mode compute|verify --parent-pid <webui_pid>
 ```
 
+- **入口构建**：`start.exe` 是 C 启动器，负责定位项目根目录、启动内置 Python 并转发命令行参数；
+  源码包首次使用先运行 `script\compile_start\compile_start_exe.bat`，发行包已自带可执行入口。
 - **没有面向用户的 CLI**：文档不介绍命令行用法；`--config` / `--parent-pid` / `--events` 等
   参数是 WebUI 与子进程之间的**内部协议**，不承诺兼容。
 - **解释器统一**：WebUI、训练、对话、桥接服务、签名和环境安装全部使用
   `.runtime\python\python.exe`；`common.resolve_python()` 不再读取 `properties\python=`，
-  也不回退 PATH，缺失时直接提示运行 `make_python_env.bat`。
+  也不回退 PATH，缺失时直接提示运行 `script\make_runtime\make_runtime_env.ps1`。
 - **依赖安装**：随包 Python 带标准库 + `ensurepip`，并预装内置 MCP BLE 后端所需的
   `bleak`；训练 / 对话依赖由「环境」页调用
   `code\env_install.py` 安装到同一个项目 Python，不引导用户另装系统 Python。
   安装表单按 PyTorch / Numpy / transformers 三行填写；PyTorch 的芯片类型下拉框来自实际可用的
-  硬件后端（CPU / GPU NVIDIA / AMD / Apple / XPU 等），驱动版本输入框填数字版本
+  硬件后端（CPU / GPU NVIDIA / AMD / Apple / XPU 等），CUDA 版本输入框填数字版本
   （CUDA 12.6 / ROCm 6.2），Torch 库版本单独填写。`cu126` 等只做内部映射。
-  检测环境只负责芯片类型/驱动版本；同时读取当前已安装版本填入版本框，
-  安装时跳过已安装且版本相同的库。版本输入框留空即安装最新版。
+  检测环境只负责芯片类型/CUDA 版本；同时读取当前已安装版本填入版本框。已安装 torch 时 CUDA
+  输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），不再被驱动
+  CUDA 覆盖；只有未安装 PyTorch 时才读取 `nvidia-smi` 头部报告的实际版本（如 12.8 / 13.4），
+  按实际主次版本生成 `cu128` / `cu134` 等通道，不再只映射两个固定版本。CUDA 低于 12.6 时
+  环境页显示“未安装-未找到可用的PyTorch版本”并禁止安装；高于 13.4 时按最高支持的 `cu134`
+  填入；12.6～13.4 之间按实际版本填入。安装时跳过已安装且版本相同的库。版本输入框留空即安装最新版。
+  `make_release` 把发行包 Python 限定为解释器 + pip/ensurepip + MCP BLE 后端，
+  site-packages 白名单之外（包括 torch / numpy / transformers 及其全部传递依赖）全部删除，
+  并校验白名单包可导入；训练依赖只留在本地 `.runtime\python`。发行包不复制 README /
+  AGENTS，只复制 LICENSE 与 THIRD-PARTY-NOTICES.txt。项目版权声明写在 LICENSE 首部，
+  不单独维护 COPYRIGHT 文件。
+  安装日志落盘到 `.cache\train-logs\env\install-*.log`，SSE 断开或浏览器刷新后用
+  `GET /api/env/log` 回填；环境页用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
+  不额外生成进度条或心跳日志。日志目录按页面隔离：
+  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
   WebUI 启动时检测一次 Python 和 API 模型；之后训练、对话、服务启动前不重复自动检测，
   只有手动【检测模型】或环境页【检测环境】才重新检测。Ollama 作为 API 配置放在 API 页。
-- **生命周期**：关掉 `start.bat` 的 cmd 窗口 = 退出（先 `terminate()` 子进程，5 秒不退再
-  `taskkill /F /T`）；**关浏览器标签不算退出**，训练照常跑，重新访问控制台地址即可。
+  训练页和环境页的 xterm 都使用固定视口、由 xterm 自己的 `.xterm-viewport` 滚动，
+  外层 `.xterm-log` 不再套第二层滚动，避免滚动条只能单方向拖动。
+- **生命周期**：`start.exe` 是托盘程序，不创建控制台窗口；右键托盘图标 →「退出」= 退出
+  （先 `terminate()` 子进程，5 秒不退再 `taskkill /F /T`）；**关浏览器标签不算退出**，
+  训练照常跑，重新访问控制台地址即可。启动输出写入 `.cache\launcher.log`。
 - **看门狗**：子进程按 `--parent-pid` 每 3 秒用 `ctypes` `WaitForSingleObject` 检查父进程句柄，
   父进程一消失就 `os._exit(1)`（防 webui 被强杀留下孤儿）。
 - **Job Object**：子进程还会加入一个 `KILL_ON_JOB_CLOSE` 的 Job，WebUI 进程一消失，内核
-  直接杀掉 job 里的全部进程；cmd 窗口被强制关闭时也能兜住，不依赖看门狗轮询。
+  直接杀掉 job 里的全部进程；托盘进程被强制结束时也能兜住，不依赖看门狗轮询。
 - **端口**：控制台默认 `127.0.0.1:49134`；被占用时**不自动换端口**，提示输入新端口，
   直接回车退出（`--port` 指定时同样处理）；局域网只读对话页默认 `0.0.0.0:49135`
   （`--lan-port` 改端口，`--no-lan` 关掉；占用时仅警告继续）。
@@ -207,6 +239,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA，以及 `system.torch_recommend` 显卡/驱动推荐） |
+| GET | `/api/env/log` | 返回 `train-logs\env\` 中最近一份安装日志的原始尾部（保留 `\r` / ANSI）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
@@ -237,15 +270,16 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
-| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照”标签；压缩摘要也通过 `inject.items`（`kind=compaction`）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
+| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
 | GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
-| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-log` / `mcp-status`；`train-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
+| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
 | POST | `/api/config/save` | 逐行改 value 保存（保注释与键顺序），先备份 |
-| POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；兼容旧 `torch_index=cpu|cu126|cu128|xpu|auto`；输出走 `env-log` |
+| POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / wheel 索引 URL；原始输出走 `env-raw` |
+| POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
 | POST | `/api/train/start` `train/stop` | 启动 / 停止训练子进程 |
 | POST | `/api/chat` | 对话，返回 SSE：`context` / `meta` / `reasoning` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计 |
 | POST | `/api/server/start` `server/stop` | 启停桥接服务 |
@@ -255,7 +289,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
   webui 读线程按前缀识别后转成 SSE `server-chat`，页面「服务」页据此显示问答；
   embedding 成功时转成 `server-embedding`，在「向量」子页显示摘要。
 - SSE 用 `data: <json>\n\n`，一条连接一个线程；新增长连接接口要考虑线程上限。
-- **局域网端口**（`LANHandler`）只放行 `GET /`、`/chat.html`、`/logo.ico`、
+- **局域网端口**（`LANHandler`）只放行 `GET /`、`/chat.html`、`/logo.ico`、`/logo.png`、
   `/libs/*`、`/assert/*`、`/api/models`、`/api/chat/configs` 与 `POST /api/chat`，其余路径一律 403；
   `POST /api/chat` 的 `config` 必须是配置清单里的名字。改局域网接口时同步 `web/chat.html`。
 
@@ -285,6 +319,10 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单�
 | `max_vocab` / `val_frac` | 词表上限 / 尾部验证集比例 |
 
 ## 六、运行时行为（改代码前先理解）
+
+**训练日志回填**：`/api/train/log` 只读取 `train-logs\train\` 下的训练日志；
+环境、服务、对话、签名日志分别在 `train-logs\env\` / `server\` / `chat\` / `sign\`，
+各页面只读自己的目录，不再从同一个平铺目录按文件名猜。
 
 **数据管线**：分块读（4M 字）→ `np.bincount` 统计 → 取前 `max_vocab` → `searchsorted` 编码 uint16
 写缓存 → 训练用 `np.memmap` 随机读，内存与语料大小无关。
@@ -339,12 +377,18 @@ DSH 工具结果 pruner 的 8192 字符阈值、head 4096 + tail 1024 策略裁�
 展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。工具结果裁剪和历史裁剪也使用该 marker，
 但分别显示“工具结果裁剪 / 历史裁剪”；只有 `prune` 不生成摘要、不清上下文快照、不重注入。
 Agent 输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
-执行同样的手动压缩。
+执行同样的手动压缩。手动压缩先显示“正在压缩”卡片，完成后同一张卡片更新为摘要/裁剪结果；
+手动压缩只在空闲时可用，运行中由自动压缩在步骤边界执行。摘要压缩重注入工作区、当前时间和
+工作目录下所有 `AGENTS.md` / `CLAUDE.md`；仅工具结果裁剪不注入这些上下文。
 Agent 的 `max_tokens` 默认 256K（有模型输出字段时用模型值，并受上下文限制），它不是上下文上限；
 单轮输出上限和上下文窗口分开计算。Chat / Agent 输入框下方的状态栏显示按字符数估算的上下文
 占用率圆环、本轮和会话的缓存命中率（并列显示），以及本轮和会话的输入/输出 token；三项固定显示，缺失值显示“—”，
 配置刷新/模型切换不能清空当前会话统计；点击任一项弹出详情，输出上限不再
-默认平铺。图片按固定视觉 token 估算，不按 base64 字符数计费。流式回答按约 100ms 节流解析
+默认平铺。Agent 实际请求模型变化时追加一条 DSH 风格
+`[model changed: ...]` 上下文并显示「模型切换」卡片；只改思考档位不追加。切换模型后
+旧模型的当前轮上下文占用、缓存和 token 不继续用：本轮统计清空，按新模型窗口重新估算；
+会话累计 token 保留，但跨模型缓存命中显示“—”。Ollama 不返回缓存命中字段，命中率显示
+“—”，不能伪造 0%。图片按固定视觉 token 估算，不按 base64 字符数计费。流式回答按约 100ms 节流解析
 Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做一次完整渲染。API 模型完成一轮后
 显示 provider 上报的
 本轮和会话累计 token（输入、输出、缓存命中/未命中）及命中率，公式为
@@ -383,7 +427,9 @@ MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers`
 选择当前编辑哪台服务器的工具。发送时把启用服务器列表和合并后的工具名发给 `/api/agent/chat`，
 后端从各服务器拉取工具并在调用时按工具名路由回对应服务器；多台服务器工具重名时保留
 先启用的那台。总开关关闭或某台服务器关闭时，其工具不发送、不执行，MCP 进程仍保持常驻；
-开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。切换服务器/工具后，只有已经
+开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。新会话默认启用全部
+MCP 服务器，每台服务器首次加载工具后默认全选；旧会话只有单个 `server` / `tools`
+字段时仍自动迁移为一台启用服务器。切换服务器/工具后，只有已经
 发送过用户消息的会话才立即保存；只修改 MCP/模型等设置、还没有实际用户消息的空草稿不落盘，
 也不会出现在会话列表里。新建会话不会在按【＋】时保存空壳，发送第一条用户消息后才落盘；
 仅修改 MCP 设置后直接刷新会丢弃未保存草稿，不生成空会话。首轮消息的模型历史落盘时
@@ -504,7 +550,8 @@ AbortController，切换会话不中止后台流；同一会话只允许一个�
 会话打开时默认滚到最新消息，只加载最近 5 个**用户轮次**（不是 20 条消息）；只有用户主动
 向上滚动且 `scrollTop` 变小并接近顶部时才按 `history_before` 补更早一页。程序化滚动
 （打开会话、补页后保持位置、轮次跳转）用 `programmaticScroll` 锁住，不会自动补页；
-初始页不足一屏时保留【加载更早消息】按钮。保存时用 `history_start` 合并旧前缀。
+初始页不足一屏时保留【加载更早消息】按钮。会话运行中也可以加载更早历史：只前插旧消息，
+保留当前 live 轮次 DOM 与滚动位置。保存时用 `history_start` 合并旧前缀。
 右侧是 DSH 风格居中紧凑轮次刻度：固定间距、内部滚动、当前轮高亮，可跳转，目标未加载时先补页。
 用户消息在发送时写入 `ts`（本地完整时间），会话 JSON 持久化；发给模型前由后端剥离界面字段。
 输入区不设“新对话”按钮，统一由侧边栏或收起后的侧栏【＋】新建会话。输入区工具栏有全屏按钮：
@@ -516,7 +563,7 @@ AbortController，切换会话不中止后台流；同一会话只允许一个�
 文本文件先经 `POST /api/attachments` 写入 `.cache/attachments/<会话 ID>/`，发送时把缓存绝对路径
 以 `[附件] ...` 行追加到用户消息末尾，会话删除时清理对应目录，并在上传时顺带清理超过 7 天的
 残留目录。附件路径只是字符串：Chat API 没有文件工具，Agent 的文件工具也可能因 `.cache` 不在
-工作区内而拒绝访问。输入框下方状态栏显示上下文圆环、缓存命中率和本轮/会话 token。
+工作区内而拒绝访问。输入框下方状态栏显示上下文圆环、本轮/会话缓存命中率和本轮/会话 token。
 模型 `input_modalities` 含 `image` 时【＋】菜单可选图片，最多 4 张、单张 6MB；也支持在
 Chat / Agent 输入框直接粘贴剪贴板图片（`paste` 事件的 `clipboardData.items` / `files`），
 与文件选择共用 `addImages` 校验、预览和 DataURL 发送链路。图片以 OpenAI

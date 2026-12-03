@@ -36,10 +36,28 @@ async function openSession(kind, id) {
       state.historyTotal = r.history_total ?? state.history.length;
       state.historyHasMore = !!r.history_has_more;
       state.historyOutline = r.history_outline || [];
-      state.contextData = data.last_context || null;
-      state.usage = data.last_usage || null;
-      state.sessionUsage = data.usage_totals || null;
       state.config = data.config || '';
+      state.model = state.config;
+      state.contextData = data.last_context || null;
+      state.contextModel = state.contextData && state.contextData.model
+        ? state.contextData.model : '';
+      if (state.contextData && state.contextData.model && state.model &&
+          state.contextData.model !== state.model) {
+        state.contextData = null;
+        state.contextModel = '';
+      }
+      state.usage = data.last_usage || null;
+      state.usageModel = (data.usage_model ||
+        (state.usage && state.usage.model) || '');
+      state.sessionUsage = data.usage_totals || null;
+      state.sessionUsageModel = data.usage_model ||
+        (data.last_usage && data.last_usage.model) || '';
+      if (state.usage && ((state.usage.model && state.model &&
+          state.usage.model !== state.model) ||
+          (data.usage_model && state.model &&
+           data.usage_model !== state.model))) {
+        state.usage = null;
+      }
       state.thinking = data.thinking || 'default';
       state.root = el('div', 'chat-view');
       CURRENT_CHAT_SESSION = state.id;
@@ -66,10 +84,20 @@ async function openSession(kind, id) {
       state.id = data.id || state.id;
       state.loaded = true;
       state.title = data.title || '';
-      state.usage = data.last_usage || null;
-      state.sessionUsage = data.usage_totals || null;
       state.workspaceId = data.workspace_id || CURRENT_AGENT_WORKSPACE;
       state.model = data.model || '';
+      state.usage = data.last_usage || null;
+      state.usageModel = (data.usage_model ||
+        (state.usage && state.usage.model) || '');
+      state.sessionUsage = data.usage_totals || null;
+      state.sessionUsageModel = data.usage_model ||
+        (data.last_usage && data.last_usage.model) || '';
+      if (state.usage && ((state.usage.model && state.model &&
+          state.usage.model !== state.model) ||
+          (data.usage_model && state.model &&
+           data.usage_model !== state.model))) {
+        state.usage = null;
+      }
       state.server = data.server || '';
       state.mcpEnabled = data.mcp_enabled !== false;
       state.mcpServers = {};
@@ -116,6 +144,13 @@ async function openSession(kind, id) {
       state.historyHasMore = !!r.history_has_more;
       state.historyOutline = r.history_outline || [];
       state.contextData = data.last_context || null;
+      state.contextModel = state.contextData && state.contextData.model
+        ? state.contextData.model : '';
+      if (state.contextData && state.contextData.model && state.model &&
+          state.contextData.model !== state.model) {
+        state.contextData = null;
+        state.contextModel = '';
+      }
       state.interrupted = data.interrupted || null;
       // 旧会话还没有 last_context 时，用最后一轮真实 prompt_tokens 兜底，
       // 不再用当前历史重新估算出一个和上次显示不一致的数值。
