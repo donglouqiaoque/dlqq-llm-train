@@ -463,6 +463,7 @@ function agentUpdateThinkPreview(think) {
 }
 
 const TOOL_LABELS = {
+  ragflow_search: '检索 RAGFlow', ragflow_list_datasets: 'RAGFlow 知识库',
   dlqq_read_file: '读取文件', dlqq_read_bin_file: '读取二进制',
   dlqq_read_office_file: '读取 Office',
   dlqq_create_file: '创建文件', dlqq_overwrite_file: '覆盖文件',
@@ -525,6 +526,7 @@ function agentToolShortPath(path) {
 function agentToolArgHint(name, args) {
   if (!args || typeof args !== 'object') return '';
   if (args.command) return String(args.command).replace(/\s+/g, ' ').slice(0, 46);
+  if (args.question) return String(args.question).slice(0, 46);
   if (args.query) return String(args.query).slice(0, 46);
   if (args.pattern) return String(args.pattern).slice(0, 46);
   if (args.ssid) return String(args.ssid).slice(0, 46);

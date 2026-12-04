@@ -13,7 +13,8 @@
 <body>
 <div class="boot-mask" id="bootMask">
   <div class="boot-spinner"></div>
-  <div>正在检测环境…</div>
+  <div class="boot-status" id="bootStatus">正在准备检测…</div>
+  <div class="boot-progress" id="bootProgress">已检测 0/4 项，还剩 4 项</div>
 </div>
 <header>
   <img src="/logo.png" class="brand" alt="logo">
@@ -30,6 +31,7 @@
   <button data-tab="config">配置</button>
   <button data-tab="tool">签名</button>
   <button data-tab="mcp">MCP</button>
+  <button data-tab="rag">RAG</button>
   <button data-tab="credits">版权鸣谢</button>
 </nav>
 
@@ -210,6 +212,11 @@
       <span class="muted" id="envPythonVersion"></span>
       <button id="btnEnvDetect">检测环境</button>
     </div>
+    <div class="row">
+      <label>RAGFlow</label>
+      <span class="installed pending" id="envRagflowState">未检测</span>
+    </div>
+    <div class="envragdatasets muted" id="envRagflowDatasets"></div>
     <div class="envfields">
       <div class="envfield">
         <label class="k">PyTorch</label>
@@ -318,7 +325,7 @@
             <select id="agentThinking" hidden></select>
             <button id="btnAgentModel" class="btn-model" type="button"
                     title="模型与思考等级">选择模型 ▾</button>
-            <button id="btnAgentMcp" class="btn-mcp" type="button" title="MCP 服务器与工具">MCP 开 · 0</button>
+            <button id="btnAgentMcp" class="btn-mcp" type="button" title="工具列表">工具 ▾</button>
             <div class="spacer"></div>
             <button id="btnAgentQueue" class="btn-busy-action" type="button"
                     title="排队发送（Enter）" hidden>排队</button>
@@ -380,6 +387,73 @@
     </div>
     <div class="siglist mcp-tools" id="mcpTools">
       <div class="empty">保存服务器后，点击「连接并获取工具」查看工具列表</div>
+    </div>
+  </section>
+
+  <section id="rag">
+    <div class="row">
+      <h2 style="margin:0;font-size:18px">RAG / RAGFlow</h2>
+      <span class="muted" id="ragState">未连接</span>
+    </div>
+    <div class="muted" style="margin-bottom:10px">
+      连接本地或远程 RAGFlow HTTP API。默认端口 9380；API Key 从环境变量读取，
+      默认变量名 <code>RAGFLOW_API_KEY</code>。这里只保存变量名，不保存 Key 本身；
+      修改系统环境变量后需要重启 WebUI 才会生效。
+    </div>
+    <div class="ragconfig">
+      <div class="envfield">
+        <label class="k">服务地址</label>
+        <input id="ragBaseUrl" type="text" placeholder="http://127.0.0.1">
+      </div>
+      <div class="envfield rag-narrow">
+        <label class="k">端口</label>
+        <input id="ragPort" type="number" min="1" max="65535" step="1" placeholder="9380">
+      </div>
+      <div class="envfield rag-wide">
+        <label class="k">API Key 环境变量</label>
+        <input id="ragApiKeyEnv" type="text" placeholder="RAGFLOW_API_KEY"
+               autocomplete="off" spellcheck="false">
+        <span class="muted" id="ragEnvState">未检测环境变量</span>
+      </div>
+      <div class="envfield rag-narrow">
+        <label class="k">超时（秒）</label>
+        <input id="ragTimeout" type="number" min="1" max="120" step="1" placeholder="15">
+      </div>
+      <div class="envfield rag-narrow">
+        <label class="k">返回片段数</label>
+        <input id="ragTopK" type="number" min="1" max="100" step="1" placeholder="5">
+      </div>
+    </div>
+    <div class="row rag-actions">
+      <button id="btnRagSave">保存配置</button>
+      <button id="btnRagTest" class="primary">测试连接 / 拉取知识库</button>
+      <span class="muted" id="ragTestState">未检测</span>
+    </div>
+    <div class="ragpanels">
+      <div class="ragpanel">
+        <div class="panehead">
+          <span>知识库</span>
+          <button id="btnRagReload" type="button">刷新</button>
+        </div>
+        <select id="ragDatasets" multiple size="10" title="Ctrl/Cmd 多选"></select>
+        <div class="muted rag-dataset-state" id="ragDatasetState">
+          未拉取知识库；点击「测试连接 / 拉取知识库」
+        </div>
+      </div>
+      <div class="ragpanel">
+        <div class="panehead">
+          <span>检索测试</span>
+          <span class="muted">只用于验证连接，不写入会话</span>
+        </div>
+        <div class="row oneline rag-query">
+          <input id="ragQuestion" type="text" placeholder="输入测试问题，例如：退货的钱什么时候到？">
+          <button id="btnRagRetrieve">检索</button>
+        </div>
+        <div class="muted" id="ragRetrieveState">未检索</div>
+        <div class="ragresults" id="ragResults">
+          <div class="empty">选择知识库并输入问题后测试检索</div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -689,9 +763,20 @@ SOFTWARE.</pre>
   </div>
 </div>
 
-<!-- Agent 输入区的 MCP 浮层：每台服务器独立开关，工具按服务器分别勾选 -->
-<div class="popmenu" id="agentMcpPop" hidden>
-  <div class="pophead">MCP 服务器与工具</div>
+<!-- Agent 工具全屏列表：内置工具 + MCP 服务器工具 -->
+<div class="popmenu tool-fullscreen" id="agentMcpPop" hidden>
+  <div class="tool-panel">
+  <div class="tool-panel-head">
+    <div class="pophead">工具列表</div>
+    <button id="btnAgentMcpClose" class="tool-panel-close" type="button"
+            title="关闭工具列表（Esc）">关闭 ×</button>
+  </div>
+  <div class="muted popnote">
+    RAGFlow 内置工具和 MCP 工具可以在下面分别开关；内置工具不依赖 MCP。
+  </div>
+  <div class="pophead">内置工具</div>
+  <div class="agent-tool-list" id="agentLocalToolList"></div>
+  <div class="pophead">MCP 工具</div>
   <label class="poptoggle">
     <input type="checkbox" id="agentMcpEnabled" checked>
     <span class="t">启用 MCP（总开关）</span>
@@ -702,12 +787,13 @@ SOFTWARE.</pre>
   <div class="poprow"><span>工具来源</span><select id="agentMcp"></select></div>
   <div class="mcp-toolbar">
     <input class="agent-tool-search" id="agentToolSearch" type="search"
-           placeholder="搜索工具名或说明">
+           placeholder="搜索 MCP 工具名或说明">
     <button id="btnAgentToolsAll" type="button" title="全选当前筛选结果">全选</button>
     <button id="btnAgentToolsNone" type="button" title="清空当前筛选结果">清空</button>
     <span class="muted" id="agentToolsCount"></span>
   </div>
   <div class="agent-tool-list" id="agentToolList"></div>
+  </div>
 </div>
 
 <!-- 聊天图片点击放大查看 -->
@@ -729,6 +815,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/agent-timeline.js"></script>
 <script src="/assert/js/agent-chat.js"></script>
 <script src="/assert/js/settings.js"></script>
+<script src="/assert/js/rag.js"></script>
 <script src="/assert/js/main.js"></script>
 </body>
 </html>

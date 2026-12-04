@@ -23,10 +23,12 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote, urlsplit
 
 import common
+import agent_tools
 import dsh_session_import
 import ollama_client as ollama
 import mcp_client
 import openai_client
+import ragflow_client
 
 from webui_state import *  # noqa: F401,F403
 from webui_sessions import *  # noqa: F401,F403
@@ -303,6 +305,12 @@ class Handler(BaseHTTPRequestHandler):
             gpu = detect_nvidia()
             chip = detect_system_chip(gpu)
             recommend = recommend_torch(gpu, info)
+            # RAGFlow 只在 WebUI 启动探测或 RAG 页手动探测；环境页的
+            # 「检测环境」不重复访问外部 RAGFlow 服务，这里只回读最近状态。
+            ragflow_status = STATE.get("ragflow_status") or {
+                "ok": False, "status": "unknown", "reachable": False,
+                "dataset_count": 0, "datasets": [], "error": "",
+            }
             return self._json({
                 "ok": bool(info and info.get("ok") and not missing),
                 "python": py,
@@ -314,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                 "webui_python": sys.executable,
                 "system": {"gpu": gpu, "chip": chip,
                            "devices": (info or {}).get("devices") or [],
+                           "ragflow": ragflow_status,
                            "torch_recommend": recommend},
             })
         elif path == "/api/env/log":
@@ -346,6 +355,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/configs":
             self._json({"ok": True, "servers": load_mcp_servers(),
                         "status": load_mcp_status()})
+        elif path == "/api/rag/config":
+            try:
+                cfg = ragflow_client.load_config()
+            except ragflow_client.RAGFlowError as e:
+                return self._err(400, str(e))
+            self._json({"ok": True, "config": ragflow_client.public_config(cfg)})
+        elif path == "/api/rag/probe":
+            status = ragflow_client.probe(timeout=4)
+            STATE["ragflow_status"] = status
+            self._json({"ok": True, "ragflow": status})
         elif path == "/api/openai/configs":
             self._json({"ok": True,
                         "apis": [public_openai_api(a) for a in load_openai_apis()],
@@ -353,6 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/agent/configs":
             self._json({"ok": True, "models": agent_models(),
                         "servers": load_mcp_servers(),
+                        "local_tools": agent_tools.metadata(),
                         "status": load_mcp_status()})
         elif path == "/api/agent/tools":
             sid = (qs.get("server") or [""])[0]
@@ -443,6 +463,17 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._err(400, str(e))
                 self._json({"ok": True, "servers": servers})
+            elif path == "/api/rag/config":
+                try:
+                    cfg = ragflow_client.save_config(body)
+                except ragflow_client.RAGFlowError as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True,
+                            "config": ragflow_client.public_config(cfg)})
+            elif path == "/api/rag/test":
+                self._rag_test(body)
+            elif path == "/api/rag/retrieve":
+                self._rag_retrieve(body)
             elif path == "/api/mcp/test":
                 self._mcp_test(body)
             elif path == "/api/mcp/detect":
@@ -1172,6 +1203,70 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "name": cfg["name"], "models": models,
                     "saved": bool(saved)})
 
+    def _rag_config_from_body(self, body):
+        """测试/检索时允许使用表单里的草稿配置；空 API Key 沿用已保存值。"""
+        data = body.get("config") if isinstance(body.get("config"), dict) else body
+        existing = ragflow_client.load_config()
+        return ragflow_client.normalize_config(data, existing)
+
+    def _rag_test(self, body):
+        try:
+            cfg = self._rag_config_from_body(body)
+        except ragflow_client.RAGFlowError as e:
+            return self._err(400, str(e))
+        try:
+            datasets = ragflow_client.list_datasets(cfg)
+        except ragflow_client.RAGFlowError as e:
+            public = ragflow_client.public_config(cfg)
+            STATE["ragflow_status"] = {
+                "ok": False, "status": "error", "reachable": False,
+                "dataset_count": 0, "datasets": [], "error": str(e),
+                "base_url": public.get("base_url"),
+                "port": public.get("port"),
+                "api_key_env": public.get("api_key_env"),
+                "env_ready": bool(public.get("env_ready")),
+            }
+            return self._err(502, str(e))
+        public = ragflow_client.public_config(cfg)
+        STATE["ragflow_status"] = {
+            "ok": True, "status": "ok", "reachable": True,
+            "dataset_count": len(datasets), "datasets": [
+                {"id": str(item.get("id") or ""),
+                 "name": str(item.get("name") or item.get("id") or "")}
+                for item in datasets
+                if isinstance(item, dict) and item.get("id")
+            ], "error": "",
+            "base_url": public.get("base_url"),
+            "port": public.get("port"),
+            "api_key_env": public.get("api_key_env"),
+            "env_ready": bool(public.get("env_ready")),
+        }
+        STATE["ragflow_status"]["dataset_count"] = len(
+            STATE["ragflow_status"]["datasets"])
+        self._json({"ok": True, "datasets": datasets, "count": len(datasets),
+                    "config": public})
+
+    def _rag_retrieve(self, body):
+        question = str(body.get("question") or "").strip()
+        if not question:
+            return self._err(400, "检索问题不能为空")
+        try:
+            cfg = self._rag_config_from_body(body)
+        except ragflow_client.RAGFlowError as e:
+            return self._err(400, str(e))
+        dataset_ids = body.get("dataset_ids")
+        if not isinstance(dataset_ids, list) or not dataset_ids:
+            dataset_ids = cfg.get("dataset_ids") or []
+        if not dataset_ids:
+            return self._err(400, "请至少选择一个知识库")
+        try:
+            chunks = ragflow_client.retrieve(
+                cfg, question, dataset_ids, body.get("top_k"))
+        except ragflow_client.RAGFlowError as e:
+            return self._err(502, str(e))
+        self._json({"ok": True, "chunks": chunks, "count": len(chunks),
+                    "config": ragflow_client.public_config(cfg)})
+
     def _openai_model_save(self, body):
         api_id = str(body.get("api_id") or "").strip()
         model_name = str(body.get("model") or "").strip()
@@ -1313,6 +1408,12 @@ class Handler(BaseHTTPRequestHandler):
             selected_names = None
             if isinstance(selected, list) and selected:
                 selected_names = {str(x) for x in selected}
+            # local_tools 缺省表示兼容旧前端：默认挂载全部内置工具；
+            # 显式传 [] 表示用户在工具列表里关掉了全部内置工具。
+            local_requested = body.get("local_tools")
+            if not isinstance(local_requested, list):
+                local_requested = None
+            local_defs = agent_tools.definitions_for(local_requested)
             current_catalog_names = []
             # 本轮运行期间的 MCP 工具目录基线：下一 step 发现新增/删除时，
             # 立即把更新注入当前 messages，而不是等下一轮会话。
@@ -1352,6 +1453,20 @@ class Handler(BaseHTTPRequestHandler):
                         }
                         tools.append(tool)
                         current_catalog_names.append(name)
+            allowed_names = set(allowed_tool_server)
+            # Agent 内置工具不经过 MCP；只挂载用户在工具列表里勾选的项。
+            # 工具名与 MCP 工具冲突时保留 MCP，避免同一名字出现两条路由。
+            for tool in local_defs:
+                fn = tool.get("function") if isinstance(tool, dict) else None
+                local_name = str((fn or {}).get("name") or "").strip()
+                if not local_name or local_name in allowed_tool_server:
+                    continue
+                allowed_tool_server[local_name] = {
+                    "server_id": agent_tools.LOCAL_SERVER_ID,
+                    "raw_name": local_name,
+                }
+                tools.append(tool)
+                current_catalog_names.append(local_name)
             allowed_names = set(allowed_tool_server)
             # Prompt cache 按前缀匹配；工具 schema 顺序必须稳定。MCP 服务器
             # 返回顺序或前端勾选顺序变化都会让整个 tools 前缀失效。
@@ -2033,7 +2148,8 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     sid = str(route.get("server_id") or "")
                     raw_name = str(route.get("raw_name") or "")
-                    if sid and raw_name:
+                    # Agent 内置工具没有 MCP server_id，不能塞进 MCP 选择集合。
+                    if sid and sid != agent_tools.LOCAL_SERVER_ID and raw_name:
                         selected_by_sid.setdefault(sid, set()).add(raw_name)
 
                 all_tools_by_sid = {}
@@ -2110,6 +2226,21 @@ class Handler(BaseHTTPRequestHandler):
                                 final_by_name[public_name] = old_by_name[public_name]
                                 final_routes[public_name] = route
                                 used_names.add(public_name)
+
+                # 内置工具不属于任何 MCP 服务器；实时刷新只能重建 MCP 部分，
+                # 必须把当前勾选的内置工具重新接回去，否则模型会在下一步
+                # 收到“工具被移除”。
+                for tool in local_defs:
+                    fn = tool.get("function") if isinstance(tool, dict) else None
+                    local_name = str((fn or {}).get("name") or "").strip()
+                    if not local_name or local_name in final_by_name:
+                        continue
+                    final_by_name[local_name] = tool
+                    final_routes[local_name] = {
+                        "server_id": agent_tools.LOCAL_SERVER_ID,
+                        "raw_name": local_name,
+                    }
+                    used_names.add(local_name)
 
                 new_names = set(final_by_name)
                 added = sorted(new_names - old_names)
@@ -2692,36 +2823,44 @@ class Handler(BaseHTTPRequestHandler):
                             route = allowed_tool_server.get(name) or {}
                             tool_server_id = route.get("server_id")
                             raw_name = route.get("raw_name") or name
-                            tool_server = next(
-                                (s for s in server_entries
-                                 if s.get("id") == tool_server_id), None)
-                            if tool_server is None:
-                                text = (f"工具所在 MCP 服务器当前不可用：{name}；"
-                                        "请先重连服务器或改用其他工具")
-                                is_error = True
+                            if tool_server_id == agent_tools.LOCAL_SERVER_ID:
+                                # Agent 内置工具（RAGFlow）直接在当前 WebUI
+                                # 进程执行，不经过 MCP 进程。
+                                started_tool_calls.add(str(call.get("id") or ""))
+                                save_agent_started_calls(
+                                    session_id, started_tool_calls)
+                                text, is_error = agent_tools.execute(name, args)
                             else:
-                                tool_client = server_clients.get(tool_server_id)
-                                try:
-                                    entry_now = mcp_entry(tool_server_id)
-                                    if (tool_client is None or not tool_client.alive() or
-                                            (entry_now and entry_now.get("state") in
-                                             ("reconnecting", "failed"))):
-                                        tool_client = ensure_mcp_client(tool_server)
-                                        server_clients[tool_server_id] = tool_client
-                                    started_tool_calls.add(str(call.get("id") or ""))
-                                    save_agent_started_calls(
-                                        session_id, started_tool_calls)
-                                    result = tool_client.call_tool(
-                                        raw_name, args, meta=agent_meta)
-                                    text = mcp_client.tool_result_text(result)
-                                    is_error = bool(result.get("isError")) if isinstance(result, dict) else False
-                                except Exception as e:
-                                    text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
+                                tool_server = next(
+                                    (s for s in server_entries
+                                     if s.get("id") == tool_server_id), None)
+                                if tool_server is None:
+                                    text = (f"工具所在 MCP 服务器当前不可用：{name}；"
+                                            "请先重连服务器或改用其他工具")
                                     is_error = True
-                                    # 工具调用层异常通常意味着连接已失效；立即标记并重连，
-                                    # 不等下一次工具调用或监控轮询。
-                                    if tool_server:
-                                        mcp_mark_unhealthy(tool_server.get("id"), text)
+                                else:
+                                    tool_client = server_clients.get(tool_server_id)
+                                    try:
+                                        entry_now = mcp_entry(tool_server_id)
+                                        if (tool_client is None or not tool_client.alive() or
+                                                (entry_now and entry_now.get("state") in
+                                                 ("reconnecting", "failed"))):
+                                            tool_client = ensure_mcp_client(tool_server)
+                                            server_clients[tool_server_id] = tool_client
+                                        started_tool_calls.add(str(call.get("id") or ""))
+                                        save_agent_started_calls(
+                                            session_id, started_tool_calls)
+                                        result = tool_client.call_tool(
+                                            raw_name, args, meta=agent_meta)
+                                        text = mcp_client.tool_result_text(result)
+                                        is_error = bool(result.get("isError")) if isinstance(result, dict) else False
+                                    except Exception as e:
+                                        text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
+                                        is_error = True
+                                        # 工具调用层异常通常意味着连接已失效；立即标记并重连，
+                                        # 不等下一次工具调用或监控轮询。
+                                        if tool_server:
+                                            mcp_mark_unhealthy(tool_server.get("id"), text)
                         self._sse("tool_result", {"name": name, "text": text,
                                                    "index": indexes[i],
                                                    "is_error": is_error})

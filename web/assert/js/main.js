@@ -1097,11 +1097,36 @@ window.addEventListener('resize', () => {
 
 async function startupDetect() {
   const mask = $('#bootMask');
+  const statusEl = $('#bootStatus');
+  const progressEl = $('#bootProgress');
+  const total = 4;
+  let done = 0;
+  const renderProgress = () => {
+    if (progressEl) {
+      progressEl.textContent = `已检测 ${done}/${total} 项，还剩 ${total - done} 项`;
+    }
+  };
+  const runStep = async (label, fn) => {
+    if (statusEl) statusEl.textContent = `正在检测：${label}`;
+    renderProgress();
+    try {
+      await fn();
+    } catch (e) {
+      console.error(`[启动检测] ${label} 失败`, e);
+    } finally {
+      done += 1;
+      renderProgress();
+    }
+  };
   try {
     ENV_DETECTED = true;
-    await refreshEnv(true);
-    await detectMcpServers();
-    await detectOpenAIApis();
+    renderProgress();
+    await runStep('项目 Python 环境', () => refreshEnv(true));
+    await runStep('RAGFlow（知识库列表）', () => detectRagflowEnv());
+    await runStep('MCP 服务器', () => detectMcpServers());
+    await runStep('API 模型', () => detectOpenAIApis());
+    if (statusEl) statusEl.textContent = '检测完成';
+    await new Promise(resolve => setTimeout(resolve, 150));
   } finally {
     if (mask) {
       mask.classList.add('hide');
@@ -1118,6 +1143,7 @@ async function startupDetect() {
   await loadConfigs();
   await loadApiConfigs();
   await loadMcpConfigs();
+  await loadRagConfig();
   await loadModels();
   await loadSessions();
   // 恢复上次的页签/会话：链接跳转返回、浏览器刷新或重新打开页面后，

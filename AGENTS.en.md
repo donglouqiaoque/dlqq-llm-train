@@ -173,12 +173,14 @@ code/                   all Python
   ollama_client.py      Ollama native metadata helper (API-config capability enrichment)
   openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
+  agent_tools.py        Agent built-in RAGFlow tools (dataset list / search, no MCP)
+  ragflow_client.py     RAGFlow HTTP API client (connection config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
   device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
-  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits;
+  index.html            eleven tabs: train / chat / Agent / API / server / environment / config / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert/               our own frontend assets
     css/
@@ -193,6 +195,7 @@ web/                    frontend, served by webui.py (no separate web server)
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
+      rag.js            RAGFlow config, dataset list, and retrieval test
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page (served by LANHandler)
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -261,12 +264,16 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
   while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
   narrow window does not leave fragments.
-  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI detects Python and API models
-  once at startup. The Train and Environment xterms use a fixed viewport and scroll through xterm's
+  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
+  detection progress (Python, RAGFlow, MCP, API models); RAGFlow without an API key shows "not
+  configured" and makes no network request, while a successful check writes dataset names to the
+  Environment page and populates the RAG tab's dataset list. The Train and Environment xterms use a fixed viewport and scroll through xterm's
   own `.xterm-viewport`; the outer `.xterm-log` no longer adds a second scroll layer, avoiding
   one-direction-only scrollbar dragging.
   Training, chat, and server start do not auto-detect again; only the manual Detect models /
-  Detect environment buttons refresh them. Ollama is an API config on the API tab.
+  Detect environment buttons refresh them. **Detect environment** checks Python/accelerators only
+  and does not probe RAGFlow; the RAG tab's manual check updates the RAGFlow status shown on the
+  Environment page. Ollama is an API config on the API tab.
 - **Lifecycle**: `start.exe` is a tray application and creates no console window. Right-click the
   tray icon → Exit to stop everything — children are `terminate()`d, and `taskkill /F /T` is the
   fallback after 5 seconds. **Closing the browser tab is not an exit**; training keeps running and
@@ -287,7 +294,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA and `system.torch_recommend` GPU/driver recommendation) |
+| GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA, `system.chip/devices`, the last `system.ragflow` status, and `system.torch_recommend`; the Environment page does not probe RAGFlow here again) |
 | GET | `/api/env/log` | return the readable tail of the latest install log under `train-logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
@@ -317,6 +324,11 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
 | GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
+| GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
+| POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets to `.cache/ragflow.json` (never the key itself) |
+| POST | `/api/rag/test` | connect to RAGFlow and return the `/api/v1/datasets` list; a draft config is allowed and the API key is read from the process environment |
+| GET | `/api/rag/probe` | probe the RAGFlow environment variable, address and dataset connectivity, return the `datasets` name/ID list, and refresh the cached RAGFlow status shown on the Environment page; used at WebUI startup and by the RAG tab's manual check |
+| POST | `/api/rag/retrieve` | call RAGFlow `/api/v1/retrieval` for a retrieval test and return matched chunks |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
@@ -465,6 +477,14 @@ cache read / (uncached input + cache read + cache write). It normalizes DeepSeek
 show “—”, and local/Ollama models without cache stats show “—” rather than a fake 0%. Session totals are persisted in
 the session JSON under `usage_totals` and survive reopening. Non-Ollama API streams try
 `stream_options.include_usage` and retry once without it when the proxy rejects the option.
+
+**Agent built-in tools**: `agent_tools.py` defines MCP-free RAGFlow tools
+`ragflow_list_datasets` / `ragflow_search`. When the WebUI process can read the RAGFlow API key
+environment variable, the tool list shows both tools (selected by default, individually
+toggleable); the composer tool button opens a full-screen panel containing both built-in and MCP
+tools. `_agent_chat` appends only the selected definitions to `tools` and routes them inside
+the current process instead of MCP. They are independent of the MCP master switch and are not
+listed as MCP tools.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at

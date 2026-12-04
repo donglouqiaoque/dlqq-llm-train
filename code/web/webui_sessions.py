@@ -933,6 +933,18 @@ def save_session(body):
         flat_tools = []
         for sid_item in mcp_servers:
             flat_tools.extend(mcp_tools.get(sid_item) or [])
+    # Agent 内置工具（RAGFlow）独立于 MCP 服务器，单独保存勾选列表。
+    if "local_tools" in body:
+        raw_local_tools = body.get("local_tools")
+    else:
+        raw_local_tools = (old or {}).get("local_tools")
+    local_tools = None
+    if isinstance(raw_local_tools, list):
+        local_tools = []
+        for name in raw_local_tools:
+            name = str(name or "").strip()
+            if name and name not in local_tools:
+                local_tools.append(name)
     data = {
         "id": sid,
         "workspace_id": wid,
@@ -946,6 +958,7 @@ def save_session(body):
         "model": str(body.get("model") or ""),
         "server": server_value,
         "tools": flat_tools,
+        "local_tools": local_tools,
         "mcp_servers": mcp_servers,
         "mcp_tools": mcp_tools,
         "mcp_available_tools": mcp_available_tools,

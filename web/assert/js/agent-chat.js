@@ -27,6 +27,8 @@ function agentNewChat(wid) {
   state.mcpEnabled = prev ? prev.mcpEnabled !== false : true;
   // 新会话沿用上一会话的服务器开关与工具勾选；没有可继承配置时默认启用第一台服务器。
   state.mcpServers = {};
+  state.localTools = prev && Array.isArray(prev.localTools)
+    ? prev.localTools.slice() : null;
   if (prev && prev.mcpInitialized && prev.mcpServers) {
     Object.keys(prev.mcpServers).forEach(sid => {
       const entry = prev.mcpServers[sid];
@@ -58,6 +60,7 @@ function agentNewChat(wid) {
   if ($('#agentMcpEnabled')) $('#agentMcpEnabled').checked = state.mcpEnabled;
   fillAgentMcpToolSource();
   renderAgentMcpServers();
+  renderAgentLocalTools();
   renderAgentMcpButton();
   if (AGENT_TOOL_SERVER) loadAgentTools(AGENT_TOOL_SERVER);
   else renderAgentTools();
@@ -129,6 +132,7 @@ async function agentCompact() {
         workspace_id: CURRENT_AGENT_WORKSPACE,
         thinking: ($('#agentThinking') && $('#agentThinking').value) || 'default',
         tools: selectedTools,
+        local_tools: agentSelectedLocalTools(state),
       }),
     });
     if (!resp.ok) {
@@ -441,7 +445,8 @@ async function agentSend(options) {
                              workspace_id: state.workspaceId,
                              session_id: sid,
                              thinking: state.thinking,
-                             tools: selectedTools }),
+                             tools: selectedTools,
+                             local_tools: agentSelectedLocalTools(state) }),
       signal: state.abort.signal,
     });
     if (!resp.ok) {

@@ -23,9 +23,12 @@ function closePopover(restoreFocus) {
   ACTIVE_POP_ANCHOR = null;
   document.removeEventListener('mousedown', popOutside, true);
   document.removeEventListener('keydown', popEsc, true);
-  // MCP 浮层是常驻节点，只隐藏；＋/模型菜单是临时节点，直接移除。
+  // MCP/工具全屏面板是常驻节点，只隐藏；＋/模型菜单是临时节点，直接移除。
   if (node.id === 'agentMcpPop') node.hidden = true;
   else node.remove();
+  if (node.id === 'agentMcpPop') {
+    document.body.classList.remove('tool-fullscreen-open');
+  }
   if (restoreFocus && anchor && anchor.isConnected) anchor.focus();
 }
 
@@ -35,15 +38,26 @@ function openPopover(anchor, node) {
   if (!node.isConnected) document.body.appendChild(node);
   node.hidden = false;
   node.style.visibility = 'hidden';
-  const r = anchor.getBoundingClientRect();
-  const w = node.offsetWidth;
-  const h = node.offsetHeight;
-  const left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left));
-  let top = r.top - h - 8;
-  if (top < 12) top = r.bottom + 8;
-  node.style.left = left + 'px';
-  node.style.top = Math.max(12, Math.min(window.innerHeight - h - 12, top)) + 'px';
-  node.style.visibility = '';
+  if (node.classList.contains('tool-fullscreen')) {
+    // 工具列表使用全屏面板，不再跟随输入区按钮定位。
+    node.style.left = '';
+    node.style.top = '';
+    node.style.visibility = '';
+    node.scrollTop = 0;
+    const panel = node.querySelector('.tool-panel');
+    if (panel) panel.scrollTop = 0;
+    document.body.classList.add('tool-fullscreen-open');
+  } else {
+    const r = anchor.getBoundingClientRect();
+    const w = node.offsetWidth;
+    const h = node.offsetHeight;
+    const left = Math.max(12, Math.min(window.innerWidth - w - 12, r.left));
+    let top = r.top - h - 8;
+    if (top < 12) top = r.bottom + 8;
+    node.style.left = left + 'px';
+    node.style.top = Math.max(12, Math.min(window.innerHeight - h - 12, top)) + 'px';
+    node.style.visibility = '';
+  }
   ACTIVE_POP = node;
   ACTIVE_POP_ANCHOR = anchor;
   setTimeout(() => {
@@ -836,27 +850,21 @@ function renderAgentMcpButton() {
   }
   if (state) state.mcpEnabled = enabled;
   const total = AGENT_SERVERS.length;
+  const localSelected = state ? agentSelectedLocalTools(state) : [];
+  const localCount = localSelected.length;
   const enabledIds = enabled ? agentMcpEnabledServers(state) : [];
   const picked = enabledIds.reduce(
     (sum, sid) => sum + ((agentEnsureMcpState(state)[sid] || {}).tools || []).length, 0);
-  if (!total) {
-    btn.textContent = 'MCP 不可用';
-    btn.classList.add('off');
-    btn.disabled = true;
-    btn.title = '未配置 MCP 服务器';
-  } else {
-    btn.textContent = enabled
-      ? `MCP 开 · ${enabledIds.length}/${total} · ${picked}`
-      : 'MCP 关';
-    btn.classList.toggle('off', !enabled || !enabledIds.length);
-    btn.disabled = false;
-    btn.title = enabled
-      ? `已启用 ${enabledIds.length}/${total} 台服务器，共 ${picked} 个工具`
-      : 'MCP 已关闭';
-  }
+  const totalTools = localCount + picked;
+  btn.textContent = `工具 · ${totalTools}`;
+  btn.classList.toggle('off', totalTools === 0);
+  btn.disabled = false;
+  btn.title = `工具列表：已选 ${totalTools} 个（内置 ${localCount}，MCP ${picked}）`;
   if ($('#agentMcpState')) {
-    $('#agentMcpState').textContent = !total ? '没有服务器'
-      : (enabled ? `已启用 ${enabledIds.length}/${total} 台，${picked} 个工具` : '已关闭');
+    $('#agentMcpState').textContent = !total
+      ? '没有 MCP 服务器'
+      : (enabled ? `MCP 开 · ${enabledIds.length}/${total} 台 · ${picked} 个工具`
+                 : 'MCP 关');
   }
   if ($('#agentToolList')) $('#agentToolList').classList.toggle('off', !enabled);
 }
@@ -915,6 +923,12 @@ async function openAgentMcpMenu() {
   const anchor = $('#btnAgentMcp');
   const pop = $('#agentMcpPop');
   if (!anchor || !pop) return;
+  if (!pop.dataset.closeBound) {
+    pop.dataset.closeBound = '1';
+    pop.addEventListener('click', e => {
+      if (e.target === pop) closePopover(true);
+    });
+  }
   // MCP 开关需要挂在具体会话状态上；还没开始对话时先建立草稿会话。
   let state = composerState('agent');
   if (!state) {
@@ -932,6 +946,7 @@ async function openAgentMcpMenu() {
   }
   fillAgentMcpToolSource();
   renderAgentMcpServers();
+  renderAgentLocalTools();
   renderAgentMcpButton();
   if (AGENT_TOOL_SERVER) await loadAgentTools(AGENT_TOOL_SERVER);
   else renderAgentTools();

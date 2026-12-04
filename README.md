@@ -49,19 +49,20 @@
 生成 `.runtime\start.exe`；发行包已经自带这个入口。
 双击 `.runtime\start.exe`，浏览器会自动打开本地控制台（地址形如
 `http://127.0.0.1:49134/?t=...`）。端口被占用时不会自动换端口，会提示输入新端口，
-直接回车则退出。页面有十个标签：
+直接回车则退出。页面有十一个标签：
 
 | 标签 | 用途 |
 |---|---|
 | 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
 | 对话 | 选配置，直接打字；回复逐字出现，可随时【停止】 |
-| Agent | 选择支持工具调用的 API 模型；可带 MCP 工具，也可不选工具直接对话 |
+| Agent | 选择支持工具调用的 API 模型；可带 MCP 工具和内置 RAGFlow 知识库检索工具，也可不选工具直接对话 |
 | API | 接入任意 OpenAI 兼容服务，只保存 API Key 的环境变量名 |
 | 服务 | 起一个 OpenAI 兼容的本地桥接服务，页面上能实时看到每次问答 |
-| 环境 | 检测项目 Python、安装 / 更新 torch / numpy / transformers |
+| 环境 | 检测项目 Python 和加速器，安装 / 更新 torch / numpy / transformers；显示最近一次启动或 RAG 页检测的 RAGFlow 状态 |
 | 配置 | 在表单里改 `properties\*.properties`，保存时保留注释与键顺序 |
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
+| RAG | 配置 RAGFlow 地址、端口和 API Key 环境变量名，测试连接、拉取知识库并测试检索 |
 | 版权鸣谢 | 列出全部随包第三方组件（前端库、Python 运行时/依赖、Java 运行时/依赖库、构建工具）及用户自行安装的训练依赖，附版本、许可证和本地许可证路径；并鸣谢设计参考 DSH 及附 MIT 许可证 |
 
 > **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
@@ -708,11 +709,13 @@ code\                   所有 Python
   ollama_client.py      Ollama 原生元数据辅助（仅用于 API 配置的模型能力补齐）
   openai_client.py      OpenAI 兼容 API 客户端（Base URL / 环境变量 Key / SSE / embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP / 工具 schema）
+  agent_tools.py        Agent 内置工具（RAGFlow 知识库列表 / 检索，不依赖 MCP）
+  ragflow_client.py     RAGFlow HTTP API 客户端（配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 父进程看门狗 / 隐藏目录
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（只依赖标准库）
 web\                    前端页面（由 webui.py 托管）
-  index.html            十个标签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢；
+  index.html            十一个标签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert\
     css\
@@ -727,6 +730,7 @@ web\                    前端页面（由 webui.py 托管）
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      rag.js            RAGFlow 连接配置、知识库列表和检索测试
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页
   libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -884,9 +888,32 @@ MCP 页和 Agent 工具列表同步刷新；运行中的 MCP 服务器发出 `no
 “工具新增/移除/当前工具”上下文，并同步当前步骤的 `tools` 声明：新增工具自动启用，
 移除工具不再声明；不会等到下一次用户会话才更新。已发出的非幂等工具不会自动重放。
 
+### 接入 RAGFlow（可选）
+
+「RAG」页用于连接本地或远程 RAGFlow 的 HTTP API：
+
+- 填写服务地址和端口（默认 `9380`），以及 RAGFlow 右上角头像 → **User settings → API**
+  中生成的 API Key 对应的**环境变量名**，默认 `RAGFLOW_API_KEY`；
+- API Key 只从 WebUI 进程的环境变量读取，不写进页面输入框或配置文件。例如先设置：
+  `$env:RAGFLOW_API_KEY = "ragflow-..."`，再重启 WebUI；使用 `setx` 设置系统环境变量时也需要重启；
+- 点【测试连接 / 拉取知识库】后列出当前账号可访问的知识库，可 Ctrl/Cmd 多选；
+- 输入测试问题可以调用 `/api/v1/retrieval` 查看命中片段，只用于验证连接，不写入对话历史；
+- 配置只保存地址、端口、环境变量名、超时、片段数和默认知识库到 `.cache\ragflow.json`，
+  不保存 API Key 本身。
+
+RAG 页目前只负责连接、知识库选择和检索测试；RAGFlow 服务地址、API Key 权限和知识库本身
+需要在 RAGFlow 侧配置好。WebUI 启动时会显示逐项检测进度（Python、RAGFlow、MCP、API 模型），
+RAGFlow 检测完成后会把知识库名称显示在环境页，并同步填充 RAG 页的知识库列表。之后可以在 RAG 页
+点【测试连接 / 拉取知识库】手动重新检测；环境页的【检测环境】不会重复探测 RAGFlow。若知识库能列出来但检索报 `Network is unreachable` / `Errno 101`，
+说明 RAGFlow 服务端在访问自己的 embedding / rerank 模型或外网时失败，应先检查 RAGFlow 的
+模型提供商配置、模型是否已下载，以及 Docker 容器到模型地址的网络连通性，而不是本项目连接。
+
 「Agent」页列出工具能力为“支持”或“未知”的 API 模型，以及已保存的 MCP 服务器。模型和思考等级
-合并到输入框下方的模型按钮；MCP 只占一个按钮，显示 `MCP 开 · 2/3 · 42`（已启用服务器数 /
-服务器总数 · 已选工具数）或 `MCP 关`。首次进入 Agent 时会建立草稿会话并按当前配置同步
+合并到输入框下方的模型按钮；工具按钮显示 `工具 · 146`（当前已选工具总数，包含内置工具和 MCP
+工具）。点开后在**全屏工具列表**里统一管理：可以先开关 RAGFlow 内置工具（`ragflow_list_datasets` 列知识库、
+`ragflow_search` 检索知识库片段），再在下面开关 MCP 服务器和逐台 MCP 工具。内置工具不依赖
+MCP，只要 WebUI 进程能读到 `RAGFLOW_API_KEY`（或 RAG 页配置的环境变量）就会出现；它们不受
+`MCP 开 / 关` 总开关影响，默认全选，可单独取消。首次进入 Agent 时会建立草稿会话并按当前配置同步
 MCP 状态，按钮直接显示正确的开关和工具数量，不需要再点开 MCP 浮层刷新。点开 MCP 浮层后可以：
 
 - 用总开关快速关闭/恢复全部 MCP；

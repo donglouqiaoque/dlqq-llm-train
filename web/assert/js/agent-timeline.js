@@ -429,7 +429,7 @@ function agentEnsureState(id) {
       root: null, abort: null, running: false, loaded: false, status: '',
       backgroundRunning: false, backgroundTimer: null,
       workspaceId: '', model: '', server: '', mcpEnabled: true, tools: [],
-      mcpServers: {}, mcpInitialized: false,
+      mcpServers: {}, mcpInitialized: false, localTools: null,
       contextModel: '', usageModel: '', sessionUsageModel: '',
       thinking: 'default',
       historyStart: 0, historyTotal: 0, historyHasMore: false,
@@ -677,6 +677,7 @@ function agentApplyStateOptions(state) {
   }
   fillAgentMcpToolSource();
   renderAgentMcpServers();
+  renderAgentLocalTools();
   updateAgentThinking();
   updateModelButton('agent');
   renderAgentMcpButton();
@@ -744,6 +745,7 @@ async function saveAgentState(state) {
     mcp_servers: enabledServers,
     mcp_tools: mcpTools,
     mcp_available_tools: mcpAvailableTools,
+    local_tools: agentSelectedLocalTools(state),
     thinking: state.thinking || 'default',
   });
   const post = async (history, queue) => api('sessions', {
@@ -806,6 +808,7 @@ function agentShowState(state) {
   composerActivate('agent', state);
   agentRenderInterruptedNotice(state);
   renderAgentMcpButton();
+  renderAgentLocalTools();
   const box = $('#agentBox');
   box.scrollTop = box.scrollHeight;
   renderAgentWorkspaces();
@@ -827,6 +830,61 @@ function agentVisibleTools() {
     (t.name || '').toLowerCase().includes(q) ||
     (t.public_name || '').toLowerCase().includes(q) ||
     (t.description || '').toLowerCase().includes(q));
+}
+
+function agentLocalAvailableNames() {
+  return (AGENT_LOCAL_TOOLS || []).map(t => String(t.name || '')).filter(Boolean);
+}
+
+function agentEnsureLocalToolState(state) {
+  if (!state) return [];
+  const available = agentLocalAvailableNames();
+  if (!available.length) return [];
+  if (!Array.isArray(state.localTools)) {
+    // 旧会话和新建会话没有该字段：RAGFlow 内置工具可用时默认全选。
+    state.localTools = available.slice();
+  } else {
+    const ok = new Set(available);
+    state.localTools = state.localTools.filter(name => ok.has(name));
+  }
+  return state.localTools.slice();
+}
+
+function agentSelectedLocalTools(state) {
+  return agentEnsureLocalToolState(state);
+}
+
+function renderAgentLocalTools() {
+  const box = $('#agentLocalToolList');
+  if (!box) return;
+  const state = composerState('agent');
+  box.innerHTML = '';
+  if (!AGENT_LOCAL_TOOLS.length) {
+    box.innerHTML = '<div class="muted">未启用（设置 RAGFLOW_API_KEY 后可用）</div>';
+    return;
+  }
+  const selected = new Set(agentEnsureLocalToolState(state));
+  AGENT_LOCAL_TOOLS.forEach(t => {
+    const row = el('label', 'agent-tool-item');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = selected.has(t.name);
+    cb.onchange = () => {
+      if (!state) return;
+      const current = new Set(agentSelectedLocalTools(state));
+      if (cb.checked) current.add(t.name);
+      else current.delete(t.name);
+      state.localTools = [...current];
+      saveAgentState(state);
+      renderAgentLocalTools();
+      renderAgentMcpButton();
+      updateAgentContextMeter();
+    };
+    row.appendChild(cb);
+    row.appendChild(el('span', '', t.label || t.name || ''));
+    row.title = t.description || t.name || '';
+    box.appendChild(row);
+  });
 }
 
 function renderAgentTools() {
@@ -966,6 +1024,7 @@ async function loadAgentConfigs() {
   const servers = r.servers || [];
   AGENT_MODELS = models;
   AGENT_SERVERS = servers;
+  AGENT_LOCAL_TOOLS = Array.isArray(r.local_tools) ? r.local_tools.slice() : [];
   MCP_STATUS = r.status || MCP_STATUS;
   const oldModel = $('#agentModel').value;
   $('#agentModel').innerHTML = models.length
@@ -988,6 +1047,7 @@ async function loadAgentConfigs() {
   }
   fillAgentMcpToolSource();
   renderAgentMcpServers();
+  renderAgentLocalTools();
   updateAgentThinking();
   renderAgentMcpButton();
   if (AGENT_TOOL_SERVER) await loadAgentTools(AGENT_TOOL_SERVER);

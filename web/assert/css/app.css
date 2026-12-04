@@ -314,7 +314,30 @@
              background:#141c27; border:1px solid #3d536f; border-radius:12px;
              box-shadow:0 20px 60px rgba(0,0,0,.55); font-size:12px; color:var(--fg); }
   .popmenu[hidden] { display:none !important; }
+  body.tool-fullscreen-open { overflow:hidden; }
+  /* Agent 工具列表用全屏面板；工具多时靠面板自身滚动，不再被小浮层高度限制。 */
+  .popmenu.tool-fullscreen { position:fixed; inset:0; width:100vw; height:100vh;
+                            max-height:none; padding:0; border:0; border-radius:0;
+                            background:#080b10; overflow:hidden; }
+  .popmenu.tool-fullscreen .tool-panel { width:100%; height:100%; box-sizing:border-box;
+                                        padding:16px 28px 28px; overflow:auto;
+                                        background:#0e131b; }
+  .tool-panel-head { display:flex; align-items:center; justify-content:space-between;
+                     gap:16px; padding:2px 6px 9px; margin-bottom:4px;
+                     border-bottom:1px solid #263140; position:sticky; top:0;
+                     z-index:3; background:#0e131b; }
+  .tool-panel-head .pophead { padding:0; color:var(--fg); font-size:16px; letter-spacing:.5px; }
+  .tool-panel-close { padding:5px 12px; border:1px solid #3d536f; border-radius:8px;
+                      background:#141c27; color:var(--fg); font:inherit; font-size:12px;
+                      cursor:pointer; }
+  .tool-panel-close:hover { background:#1d2a3b; }
+  .popmenu.tool-fullscreen .popnote { max-width:1000px; }
+  .popmenu.tool-fullscreen .agent-tool-list { max-height:none;
+      grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:6px 18px; }
+  .popmenu.tool-fullscreen .mcp-toolbar { position:sticky; top:0; z-index:2;
+                                          background:#0e131b; padding-top:8px; }
   .popmenu .pophead { padding:3px 6px 6px; color:var(--muted); font-size:11px; letter-spacing:.4px; }
+  .popmenu .popnote { padding:0 6px 8px; line-height:1.5; }
   .popmenu .popitem { display:flex; align-items:center; gap:8px; width:100%; padding:7px 8px;
                       border:0; border-radius:8px; background:transparent; color:var(--fg);
                       font:inherit; font-size:13px; text-align:left; cursor:pointer; }
@@ -784,6 +807,48 @@
   #credits::-webkit-scrollbar-thumb { background:linear-gradient(180deg, #40536e, #5a708e);
                                       border:2px solid #0a0f16; border-radius:999px; }
   #credits::-webkit-scrollbar-button { display:none; width:0; height:0; }
+  /* RAG 页：连接配置 + 知识库 + 检索测试 */
+  #rag { overflow-y:auto; overflow-x:hidden; min-height:0; }
+  #rag > * { flex:0 0 auto; }
+  .ragconfig { display:flex; flex-wrap:wrap; gap:10px 12px; align-items:flex-end;
+               margin:2px 0 4px; }
+  .ragconfig .envfield { flex:1 1 240px; min-width:180px; display:flex;
+                         flex-direction:column; align-items:stretch; gap:4px; }
+  .ragconfig .envfield .k { flex:none; font-size:12px; }
+  .ragconfig .envfield input { width:100%; min-width:0; }
+  .ragconfig .rag-narrow { flex:0 1 104px; min-width:88px; }
+  .ragconfig .rag-wide { flex:2 1 320px; }
+  .rag-actions { margin-top:10px; }
+  .ragpanels { display:flex; gap:14px; flex:1 0 auto; min-height:320px; margin-top:10px; }
+  .ragpanel { flex:1 1 0; min-width:0; min-height:0; display:flex; flex-direction:column;
+              border:1px solid var(--line); border-radius:10px; padding:10px; background:#0d1015; }
+  .ragpanel .panehead { flex:0 0 auto; }
+  .ragpanel select { flex:1 1 auto; min-height:220px; width:100%; padding:6px;
+                     font-family:Consolas, "Courier New", monospace; font-size:12px; }
+  .rag-dataset-state { flex:0 0 auto; margin-top:8px; }
+  .rag-query { flex:0 0 auto; margin:6px 0; }
+  .rag-query input { flex:1 1 auto; min-width:0; }
+  .ragresults { flex:1 1 auto; min-height:160px; overflow:auto; display:flex;
+                flex-direction:column; gap:8px; padding-right:2px; }
+  .ragresults .empty { padding:34px 0; }
+  .ragresult { border:1px solid #2b3648; border-radius:8px; padding:8px 10px; background:#0b1017;
+               min-width:0; }
+  .ragresult .ragresult-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+                               color:#9fb8d8; font-size:11px; margin-bottom:5px; }
+  .ragresult .ragresult-head .r-doc { color:#cfe1ff; font-family:Consolas, monospace;
+                                      overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ragresult .ragresult-head .r-score { margin-left:auto; color:#8fa3bf; }
+  .ragresult pre { margin:0; white-space:pre-wrap; word-break:break-word; color:#c8d4e4;
+                   font:12px/1.55 Consolas, "Courier New", monospace; }
+  @media (max-width:1100px) {
+    .ragpanels { gap:9px; }
+  }
+  @media (max-width:760px) {
+    .ragconfig .envfield { flex-basis:calc(50% - 6px); min-width:0; }
+    .ragconfig .rag-wide { flex-basis:100%; }
+    .ragpanels { flex-direction:column; min-height:0; }
+    .ragpanel { min-height:260px; }
+  }
   .scroll-text { overflow-x:auto; white-space:nowrap; max-width:100%; min-width:0; display:block; }
   .scroll-text::-webkit-scrollbar { height:5px; }
   .scroll-text::-webkit-scrollbar-thumb { background:#3a4353; border-radius:4px; }
@@ -795,6 +860,9 @@
                display:flex; flex-direction:column; align-items:center; justify-content:center;
                gap:14px; color:var(--muted); font-size:13px; transition:opacity .22s ease; }
   .boot-mask.hide { opacity:0; pointer-events:none; }
+  .boot-status { color:var(--fg); font-size:14px; }
+  .boot-progress { color:var(--muted); font-size:12px; }
+  .envragdatasets { margin:-4px 0 10px 110px; line-height:1.5; white-space:normal; }
   .boot-spinner { width:30px; height:30px; border:3px solid #263244; border-top-color:#5b8dff;
                   border-radius:50%; animation:boot-spin .8s linear infinite; }
   @keyframes boot-spin { to { transform:rotate(360deg); } }

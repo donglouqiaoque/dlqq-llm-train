@@ -263,6 +263,51 @@ function envReset() {
   }
 }
 
+function applyRagflowEnvStatus(ragflow) {
+  const el = document.getElementById('envRagflowState');
+  if (!el || !ragflow) return;
+  el.className = 'installed ' + (ragflow.ok ? 'ok' : 'missing');
+  el.title = ragflow.error || '';
+  if (ragflow.status === 'ok') {
+    el.textContent = `已连接 · ${ragflow.dataset_count || 0} 个知识库`;
+  } else if (ragflow.status === 'no_key') {
+    el.textContent = `未配置环境变量 ${ragflow.api_key_env || 'RAGFLOW_API_KEY'}`;
+  } else if (ragflow.status === 'error') {
+    el.textContent = '连接失败：' + (ragflow.error || '未知错误');
+  } else {
+    el.textContent = '未检测';
+  }
+  const box = document.getElementById('envRagflowDatasets');
+  if (box) {
+    const names = (Array.isArray(ragflow.datasets) ? ragflow.datasets : [])
+      .map(item => String(item.name || item.id || '')).filter(Boolean);
+    if (ragflow.status === 'ok') {
+      box.hidden = false;
+      box.textContent = names.length
+        ? `知识库：${names.join('、')}` : '没有可访问的知识库';
+    } else {
+      box.hidden = true;
+      box.textContent = '';
+    }
+  }
+}
+
+async function detectRagflowEnv() {
+  try {
+    const r = await api('rag/probe');
+    if (r.ok && r.ragflow) {
+      applyRagflowEnvStatus(r.ragflow);
+      if (typeof ragApplyProbeDatasets === 'function') {
+        ragApplyProbeDatasets(r.ragflow.datasets || []);
+      }
+    }
+  } catch (e) {
+    applyRagflowEnvStatus({
+      ok: false, status: 'error', error: e.message || '探测失败',
+    });
+  }
+}
+
 function renderEnv(r) {
   const info = r.info || null;
   const rec = r.system && r.system.torch_recommend;
@@ -272,6 +317,7 @@ function renderEnv(r) {
   pathEl.title = r.python || '';
   const gpu = r.system && r.system.gpu;
   const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  if (r.system && r.system.ragflow) applyRagflowEnvStatus(r.system.ragflow);
   const installedTorch = (info && info.torch_version) || '';
   const activeDevice = firstAccelerator(r);
   const iv = /\+(cpu|cu\d+|xpu|rocm[0-9.]+)/.exec(installedTorch);
@@ -603,6 +649,7 @@ $('#btnAgentSteer').onclick = () => agentSend({ mode: 'steer' });
 $('#btnAgentPlus').onclick = () => openPlusMenu('agent');
 $('#btnAgentModel').onclick = () => openModelMenu('agent');
 $('#btnAgentMcp').onclick = () => { openAgentMcpMenu(); };
+$('#btnAgentMcpClose').onclick = () => { closePopover(true); };
 $('#agentImageInput').onchange = e => { addImages('agent', e.target.files); e.target.value = ''; };
 $('#agentFileInput').onchange = e => { addTextFiles('agent', e.target.files); e.target.value = ''; };
 $('#chatImageInput').onchange = e => { addImages('chat', e.target.files); e.target.value = ''; };

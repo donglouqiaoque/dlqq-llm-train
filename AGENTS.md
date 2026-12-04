@@ -142,12 +142,14 @@ code/                   所有 Python
   ollama_client.py      Ollama 原生元数据辅助（只用于 API 配置的能力补齐）
   openai_client.py      OpenAI 兼容客户端（Base URL、Key、SSE、tools、embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP、工具 schema、tools/call）
+  agent_tools.py        Agent 内置 RAGFlow 工具（知识库列表 / 检索，不依赖 MCP）
+  ragflow_client.py     RAGFlow HTTP API 客户端（连接配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 路径解析 / 父进程看门狗 / 隐藏目录
   device_utils.py       跨后端设备探测与选择（CUDA/ROCm、XPU、MPS、NPU、HPU、XLA、MTIA、CPU）
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十个页签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / 版权鸣谢；
+  index.html            十一个页签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert/               自有前端资源
     css/
@@ -162,6 +164,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      rag.js            RAGFlow 连接配置、知识库列表和检索测试
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页（LANHandler 托管）
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -223,8 +226,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
-  WebUI 启动时检测一次 Python 和 API 模型；之后训练、对话、服务启动前不重复自动检测，
-  只有手动【检测模型】或环境页【检测环境】才重新检测。Ollama 作为 API 配置放在 API 页。
+  WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型）；RAGFlow 未配置 API Key 时
+  只显示未配置，不发网络请求，检测成功后把知识库名称写入环境页并同步 RAG 页知识库列表；
+  之后训练、对话、服务启动前不重复自动检测，只有手动【检测模型】、环境页【检测环境】或 RAG 页
+  【测试连接 / 拉取知识库】才重新检测。环境页的【检测环境】只检测 Python/加速器，不重复探测
+  RAGFlow；RAG 页手动检测会更新环境页的 RAGFlow 状态。Ollama 作为 API 配置放在 API 页。
   训练页和环境页的 xterm 都使用固定视口、由 xterm 自己的 `.xterm-viewport` 滚动，
   外层 `.xterm-log` 不再套第二层滚动，避免滚动条只能单方向拖动。
 - **生命周期**：`start.exe` 是托盘程序，不创建控制台窗口；右键托盘图标 →「退出」= 退出
@@ -244,7 +250,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA，以及 `system.torch_recommend` 显卡/驱动推荐） |
+| GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA、`system.chip/devices`、最近一次 `system.ragflow` 状态，以及 `system.torch_recommend` 显卡/驱动推荐；环境页不会在这里重新探测 RAGFlow） |
 | GET | `/api/env/log` | 返回 `train-logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
@@ -274,6 +280,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
 | GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
+| GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
+| POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库到 `.cache/ragflow.json`（不保存 Key 本身） |
+| POST | `/api/rag/test` | 连接 RAGFlow 并返回 `/api/v1/datasets` 知识库列表；请求体可带草稿配置，API Key 从进程环境变量读取 |
+| GET | `/api/rag/probe` | 探测 RAGFlow 环境变量、地址和知识库连通性，返回 `datasets` 名称/ID 列表，更新环境页缓存的 RAGFlow 状态；WebUI 启动和 RAG 页手动检测使用 |
+| POST | `/api/rag/retrieve` | 调用 RAGFlow `/api/v1/retrieval` 测试检索，返回命中片段 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
@@ -404,6 +415,13 @@ Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做
 本地模型和没有缓存统计的 Ollama 不显示。会话累计写入会话 JSON 的 `usage_totals`，重新
 打开会话后仍保留。流式请求对非 Ollama API 尝试
 `stream_options.include_usage`，代理不支持时自动去掉重试一次。
+
+**Agent 内置工具**：`agent_tools.py` 定义不依赖 MCP 的 RAGFlow 工具
+`ragflow_list_datasets` / `ragflow_search`。WebUI 进程能读到 RAGFlow API Key 环境变量时，
+前端工具列表会显示这两个工具，默认全选，可单独关闭；工具列表由输入区按钮以全屏面板打开，
+内置工具和 MCP 工具在同一面板里分别开关。`_agent_chat` 只把当前勾选的工具追加到
+`tools`，路由到当前进程执行，不经过 MCP。它们不受 MCP 总开关影响，也不出现在 MCP 工具列表里。
+工具结果普通文本返回给模型。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

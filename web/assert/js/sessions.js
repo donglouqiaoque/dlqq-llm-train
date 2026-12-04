@@ -100,6 +100,8 @@ async function openSession(kind, id) {
       }
       state.server = data.server || '';
       state.mcpEnabled = data.mcp_enabled !== false;
+      state.localTools = Array.isArray(data.local_tools)
+        ? data.local_tools.map(String) : null;
       state.mcpServers = {};
       state.mcpInitialized = false;
       if ('mcp_servers' in data || 'mcp_tools' in data) {
@@ -656,6 +658,7 @@ async function saveCurrentSession(kind) {
       tools: state ? agentSelectedTools(state) : [],
       mcp_servers: enabledServers,
       mcp_tools: mcpTools,
+      local_tools: state ? agentSelectedLocalTools(state) : [],
     };
   }
   const body = {

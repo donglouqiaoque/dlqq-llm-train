@@ -285,7 +285,7 @@ function trainReset() {
 }
 
 const TAB_IDS = new Set(['train', 'chat', 'agent', 'api', 'server', 'env',
-                         'config', 'tool', 'mcp', 'credits']);
+                         'config', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
   if (!TAB_IDS.has(tab)) return;
@@ -311,6 +311,9 @@ function activateTab(tab, options) {
   }
   if (b.dataset.tab === 'env') {
     requestAnimationFrame(fitEnvTerm);
+  }
+  if (b.dataset.tab === 'rag') {
+    ragActivate();
   }
   if (!options.skipPersist) persistActiveTab(tab);
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {
@@ -382,6 +385,7 @@ let API_MODEL_SELECTED = null;
 let API_MODEL_OVERRIDES = {};
 let AGENT_MODELS = [];
 let AGENT_SERVERS = [];
+let AGENT_LOCAL_TOOLS = [];
 let AGENT_TOOLS = [];
 let AGENT_TOOL_SERVER = '';
 let AGENT_SELECTED_TOOLS = new Set();

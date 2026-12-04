@@ -51,19 +51,20 @@ For a source checkout, first run `script\compile_start\compile_start_exe.bat` (a
 automation) to build `.runtime\start.exe`; the release package already includes it.
 Double-click `.runtime\start.exe`; the browser opens the local console at an address like
 `http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
-new port, and an empty Enter exits. Ten tabs:
+new port, and an empty Enter exits. Eleven tabs:
 
 | Tab | What it does |
 |---|---|
 | Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\`. The Train page restores training logs only; environment install logs stay on the Environment page |
 | Chat | pick a config and type; the reply streams character by character and can be stopped |
-| Agent | pick a tool-capable API model; run with MCP tools or chat without tools |
+| Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
-| Environment | inspect the project Python, install / update torch / numpy / transformers |
+| Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
+| RAG | configure a RAGFlow address, port and API key environment variable; test the connection, load datasets and run retrieval tests |
 | Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
@@ -806,11 +807,13 @@ code\                   all Python
   ollama_client.py      Ollama native metadata helper (for API-config capability enrichment)
   openai_client.py      OpenAI-compatible API client (Base URL / env-var Key / SSE / embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP / tool schemas)
+  agent_tools.py        Agent built-in tools (RAGFlow dataset list / search, no MCP)
+  ragflow_client.py     RAGFlow HTTP API client (config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / watchdog / hide dir
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (stdlib only)
 web\                    frontend served by webui.py
-  index.html            ten tabs: train / chat / Agent / API / server / environment / config / signature / MCP / credits;
+  index.html            eleven tabs: train / chat / Agent / API / server / environment / config / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert\
     css\
@@ -825,6 +828,7 @@ web\                    frontend served by webui.py
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
+      rag.js            RAGFlow config, dataset list, and retrieval test
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -995,10 +999,42 @@ running, a tool-catalog change is injected before the next model step and the `t
 that step is updated immediately; it never waits for the next user turn. Non-idempotent tool calls
 that were already dispatched are never replayed automatically.
 
+### Connect RAGFlow (optional)
+
+The **RAG** tab connects to a local or remote RAGFlow HTTP API:
+
+- enter the service address and port (default `9380`), plus the **environment variable name** for
+  the API key generated in RAGFlow under the avatar → **User settings → API**; the default name
+  is `RAGFLOW_API_KEY`;
+- the API key is read only from the WebUI process environment, never written into the page or
+  config file. For example set `$env:RAGFLOW_API_KEY = "ragflow-..."` and restart WebUI; a
+  persistent `setx` value also requires a restart;
+- press **Test connection / load knowledge bases** to list the datasets accessible to the
+  account; Ctrl/Cmd-click selects multiple datasets;
+- enter a test question to call `/api/v1/retrieval` and inspect the matched chunks; this is only a
+  connection check and does not write to chat history;
+- only the address, port, environment variable name, timeout, page size and default datasets are
+  stored in `.cache\ragflow.json`; the API key itself is not stored.
+
+The RAG tab handles connection, dataset selection and retrieval testing only; the RAGFlow server
+address, API key permissions and datasets must be prepared on the RAGFlow side. At WebUI startup
+the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models); after RAGFlow is
+checked, the Environment page shows the dataset names and the RAG tab's dataset list is populated
+as well. Press **Test connection / load knowledge bases** on the RAG tab to re-check manually; the
+Environment page's **Detect environment** button does not probe RAGFlow again. If datasets can be
+listed but retrieval reports `Network is unreachable` / `Errno 101`, RAGFlow itself cannot reach
+its embedding/rerank model or the external network; check the RAGFlow model-provider settings,
+whether the model has been downloaded, and Docker-container connectivity to that model, not this
+WebUI connection.
+
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
-saved MCP servers. Model and thinking level are combined into one composer button. MCP occupies a
-single button showing `MCP on · 2/3 · 42` (enabled servers / total servers · selected tools) or
-`MCP off`. Opening the Agent tab for the first time creates a draft session and syncs the current
+saved MCP servers. Model and thinking level are combined into one composer button. The tool button
+shows `工具 · 146` (the total number of selected tools, including built-in and MCP tools). Opening it
+shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge
+bases and `ragflow_search` searches chunks) at the top, then the MCP server switches and per-server
+MCP tools below. The built-in tools do not use MCP and appear when the WebUI process can read
+`RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab); they are independent of
+the `MCP on/off` switch, selected by default, and can be unchecked individually. Opening the Agent tab for the first time creates a draft session and syncs the current
 MCP configuration, so the button already shows the correct switch and tool count without opening
 the MCP popover. The MCP popover lets you:
 
