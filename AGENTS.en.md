@@ -691,9 +691,13 @@ MCP tool calls prefer the
 through `/api/workspaces/pick`, which opens the native directory dialog. Sessions support rename,
 delete, and moving to another
 workspace (`/api/sessions/move`); deletion is irreversible, the front-end dialog requires the
-workspace and session names, and `/api/sessions/delete` validates both again; after a move, every
-MCP call still reads the session's current `workspace_id`. Each turn auto-saves; restoring a session
-restores history, model, MCP, tools, and thinking. Opening the Agent tab, refreshing, or reopening
+workspace and session names, and `/api/sessions/delete` validates both again using the complete
+title. Titles auto-generated for new sessions are capped at 10 characters; existing long titles are
+not truncated by automatic saves. The delete dialog displays full names wrapped over multiple
+lines. Session titles are capped at 10 characters (auto titles use the first 10 characters of the
+first user message, and manual renames follow the same limit); after a move, every MCP call still
+reads the session's current `workspace_id`. Each turn auto-saves; restoring a session restores
+history, model, MCP, tools, and thinking. Opening the Agent tab, refreshing, or reopening
 the browser prefers the latest non-empty Agent session (`savedAgent` → `last_agent_session` →
 global latest; empty sessions are not the default), and only creates a new draft when no saved
 conversation exists. Opening an existing session restores the last saved context occupancy, cache

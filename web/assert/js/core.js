@@ -134,6 +134,8 @@ function askText(opts = {}) {
   desc.textContent = opts.message || '';
   desc.style.display = opts.message ? '' : 'none';
   input.value = opts.value || '';
+  if (opts.maxlength) input.maxLength = opts.maxlength;
+  else input.removeAttribute('maxlength');
   input.placeholder = opts.placeholder || '';
   $('#textModalOk').textContent = opts.confirmText || '确定';
   const browse = $('#textModalBrowse');

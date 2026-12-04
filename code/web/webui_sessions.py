@@ -524,9 +524,11 @@ def _dsh_media_file(sid, name):
 
 
 def session_title(history, body_title=""):
+    # 已有标题（包括旧会话的超长标题）原样保留，避免自动保存时截断；
+    # 只有从首条用户消息自动生成的标题才限制在 10 个字以内。
     title = str(body_title or "").strip()
     if title:
-        return title[:80]
+        return title
     for msg in history or []:
         if isinstance(msg, dict) and msg.get("role") == "user":
             content = msg.get("content")
@@ -538,7 +540,7 @@ def session_title(history, body_title=""):
                      if not line.strip().startswith("[附件]")]
             text = " ".join(" ".join(lines).split())
             if text:
-                return text[:40]
+                return text[:10]
     return "新会话"
 
 
@@ -1283,7 +1285,7 @@ def rename_session(sid, title):
                 data = json.load(f)
         except (OSError, ValueError):
             return None
-        data["title"] = str(title or "").strip()[:80] or "新会话"
+        data["title"] = str(title or "").strip()[:10] or "新会话"
         data["updated_at"] = time.time()
         try:
             if not _write_json_atomic(path, data, indent=2):

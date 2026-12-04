@@ -1222,8 +1222,11 @@ Chat and Agent use a left navigation pane with conversation content on the right
 - **Chat** has only a session list and no workspace concept;
 - **Agent** is a "workspace → session" tree: each workspace lists its own sessions, and one
   workspace can contain multiple saved sessions;
-- session rows support rename, delete, and **move to another workspace**; after moving, the next
-  MCP tool call automatically uses the new workspace path;
+- session rows support rename, delete, and **move to another workspace**; titles auto-generated for
+  new sessions are capped at 10 characters, while existing long titles are not truncated by
+  automatic saves. The delete confirmation shows the full workspace and session names wrapped over
+  multiple lines and requires the complete names; after moving, the next MCP tool call automatically
+  uses the new workspace path;
 - the left sidebar can be collapsed and resized by dragging its right edge; width and collapsed
   state are stored in browser local storage; on narrow windows it collapses by default so the
   message area gets the width, and Markdown tables/code blocks scroll horizontally;

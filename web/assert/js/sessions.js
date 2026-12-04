@@ -446,10 +446,11 @@ async function renameSession(id) {
   if (!s) return;
   const title = await askText({
     title: '重命名会话',
-    message: '给这个会话起一个容易识别的名字。',
+    message: '给这个会话起一个容易识别的名字（最多 10 个字）。',
     value: s.title || '新会话',
-    placeholder: '会话名称',
+    placeholder: '会话名称（最多 10 个字）',
     confirmText: '保存',
+    maxlength: 10,
   });
   if (title == null) return;
   try {

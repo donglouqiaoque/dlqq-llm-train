@@ -783,7 +783,9 @@
   .delete-session-target div { display:flex; align-items:baseline; gap:10px; min-width:0; }
   .delete-session-target span { width:52px; flex:none; color:#8294ae; font-size:12px; }
   .delete-session-target b { min-width:0; color:#e6edf7; font-size:13px;
-                font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+                font-weight:600; overflow:visible; text-overflow:clip;
+                white-space:normal; overflow-wrap:anywhere; word-break:break-word;
+                line-height:1.55; }
   .delete-session-field { display:block; margin-top:12px; }
   .delete-session-field > span { display:block; margin-bottom:6px; color:#a8b6ca;
                 font-size:12px; }
