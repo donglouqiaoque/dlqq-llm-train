@@ -463,6 +463,7 @@ function agentUpdateThinkPreview(think) {
 }
 
 const TOOL_LABELS = {
+  ragflow_llm_search: 'RAGFlow 大模型检索',
   ragflow_search: '检索 RAGFlow', ragflow_list_datasets: 'RAGFlow 知识库',
   dlqq_read_file: '读取文件', dlqq_read_bin_file: '读取二进制',
   dlqq_read_office_file: '读取 Office',

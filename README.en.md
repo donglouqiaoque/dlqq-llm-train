@@ -64,7 +64,7 @@ new port, and an empty Enter exits. Eleven tabs:
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
-| RAG | configure a RAGFlow address, port and API key environment variable; test the connection, load datasets and run retrieval tests |
+| RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
 | Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
@@ -187,7 +187,9 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
 - `zip\`: `*-win-x86_64-bin.tar.xz` (falls back to zip when `tar.exe` is unavailable);
 - `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH). The default
   install directory is `D:\Soft\dlqq\dlt\<version>`; uninstall also removes the runtime-generated
-  `code\__pycache__` and `code\web\__pycache__` directories.
+  `code\__pycache__` and `code\web\__pycache__` directories, and shows a **Keep / Delete / Cancel**
+  choice: **Keep** preserves `.cache` / `model` / `res` / the Agent workspace, while **Delete**
+  removes that user data as well.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
 no separate `COPYRIGHT` file. Third-party copyrights and licenses are in
@@ -828,7 +830,7 @@ web\                    frontend served by webui.py
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
-      rag.js            RAGFlow config, dataset list, and retrieval test
+      rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -1010,31 +1012,89 @@ The **RAG** tab connects to a local or remote RAGFlow HTTP API:
   config file. For example set `$env:RAGFLOW_API_KEY = "ragflow-..."` and restart WebUI; a
   persistent `setx` value also requires a restart;
 - press **Test connection / load knowledge bases** to list the datasets accessible to the
-  account; Ctrl/Cmd-click selects multiple datasets;
+  account; Ctrl/Cmd-click selects multiple datasets; retrieval requests default to a 30-second
+  timeout and automatically widen to 60 seconds with one retry when RAGFlow is cold or candidates
+  are slow;
 - enter a test question to call `/api/v1/retrieval` and inspect the matched chunks; this is only a
   connection check and does not write to chat history;
-- only the address, port, environment variable name, timeout, page size and default datasets are
-  stored in `.cache\ragflow.json`; the API key itself is not stored.
+- in the retrieval panel you can also pick an API model and press **LLM retrieval**: the model
+  rewrites the question into a retrieval query, then RAGFlow is called with that query and the
+  matched chunks are returned. The model only rewrites the query; it does not generate an answer
+  and does not write to chat history. This model choice is saved and the Agent's built-in
+  `ragflow_llm_search` tool uses the same model;
+- LLM retrieval searches with both the original question and the rewritten query, filters by a
+  minimum similarity, and then asks the model to review the chunk topics, putting the reviewed
+  chunks first. The review does not discard the original recall; when the review selects no chunks,
+  it falls back to the original recall by default (returning empty only in strict mode, which can be
+  enabled in Workflow). If the best score is too low or nothing is relevant, it reports that no
+  sufficiently relevant chunks were found. The default minimum similarity is 0.3 and can be
+  changed in Workflow;
+- only the address, port, environment variable name, timeout, page size, default datasets and
+  retrieval model are stored in `.cache\ragflow.json`; the API key itself is not stored.
 
-The RAG tab handles connection, dataset selection and retrieval testing only; the RAGFlow server
-address, API key permissions and datasets must be prepared on the RAGFlow side. At WebUI startup
-the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models); after RAGFlow is
-checked, the Environment page shows the dataset names and the RAG tab's dataset list is populated
-as well. Press **Test connection / load knowledge bases** on the RAG tab to re-check manually; the
-Environment page's **Detect environment** button does not probe RAGFlow again. If datasets can be
-listed but retrieval reports `Network is unreachable` / `Errno 101`, RAGFlow itself cannot reach
-its embedding/rerank model or the external network; check the RAGFlow model-provider settings,
-whether the model has been downloaded, and Docker-container connectivity to that model, not this
-WebUI connection.
+The **RAG** tab connects to a local or remote RAGFlow HTTP API and has three inner tabs:
+
+- **Config**: address, port, API key environment variable name, timeout, page size,
+  knowledge bases and retrieval tests;
+- **Workflow**: simple questions use direct retrieval; complex/ambiguous questions are rewritten.
+  The question is then split into multiple short queries (for example “五险一金” becomes social
+  insurance, housing fund, medical insurance, etc.), each searched separately and merged/deduped.
+  Retrieval is graded by similarity, retried with a lower threshold and wider candidate set up to a
+  configurable attempt limit, then falls back to raw retrieval with a low-confidence marker. LLM
+  review runs only after evidence passes. Minimum similarity, maximum subqueries, maximum attempts
+  and thinking level are configurable;
+- **Logs**: shows the detailed flow of each LLM retrieval from the Config tab or Agent
+  (classification, query decomposition, rewrite, per-query hit counts, similarity filtering,
+  retries, fallback, review result, duration and errors).
+
+Connection and retrieval steps:
+
+- enter the service address and port (default `9380`), plus the **environment variable name** for
+  the API key generated in RAGFlow under the avatar → **User settings → API**; the default name
+  is `RAGFLOW_API_KEY`;
+- the API key is read only from the WebUI process environment, never written into the page or
+  config file. For example set `$env:RAGFLOW_API_KEY = "ragflow-..."` and restart WebUI; a
+  persistent `setx` value also requires a restart;
+- press **Test connection / load knowledge bases** to list the datasets accessible to the
+  account; Ctrl/Cmd-click selects multiple datasets; retrieval requests default to a 30-second
+  timeout and automatically widen to 60 seconds with one retry when RAGFlow is cold or candidates
+  are slow;
+- enter a test question to call `/api/v1/retrieval` and inspect the matched chunks; this is only a
+  connection check and does not write to chat history;
+- in the retrieval panel you can also pick an API model and press **LLM retrieval**: the workflow
+  runs classification, direct or rewritten retrieval, evidence grading, retries and optional LLM
+  review; the model only rewrites/reviews and does not generate an answer or write to chat history.
+  This model choice is saved and the Agent's built-in `ragflow_llm_search` tool uses the same model;
+- LLM retrieval searches with both the original question and the rewritten query, filters by a
+  minimum similarity, and then asks the model to review the chunk topics, putting the reviewed
+  chunks first. The review does not discard the original recall; when the review selects no chunks,
+  it falls back to the original recall by default (returning empty only in strict mode, which can be
+  enabled in Workflow). If the best score is too low or nothing is relevant, it reports that no
+  sufficiently relevant chunks were found. The default minimum similarity is 0.3 and can be
+  changed in Workflow;
+- only the address, port, environment variable name, timeout, page size, default datasets,
+  retrieval model and workflow are stored in `.cache\ragflow.json`; the API key itself is not
+  stored.
+
+The RAGFlow server address, API key permissions and datasets must be prepared on the RAGFlow side.
+At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models);
+after RAGFlow is checked, the Environment page shows the dataset names and the RAG tab's dataset
+list is populated as well. Press **Test connection / load knowledge bases** on the RAG tab to
+re-check manually; the Environment page's **Detect environment** button does not probe RAGFlow
+again. If datasets can be listed but retrieval reports `Network is unreachable` / `Errno 101`,
+RAGFlow itself cannot reach its embedding/rerank model or the external network; check the RAGFlow
+model-provider settings, whether the model has been downloaded, and Docker-container connectivity
+to that model, not this WebUI connection.
 
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
 saved MCP servers. Model and thinking level are combined into one composer button. The tool button
 shows `工具 · 146` (the total number of selected tools, including built-in and MCP tools). Opening it
 shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge
-bases and `ragflow_search` searches chunks) at the top, then the MCP server switches and per-server
-MCP tools below. The built-in tools do not use MCP and appear when the WebUI process can read
-`RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab); they are independent of
-the `MCP on/off` switch, selected by default, and can be unchecked individually. Opening the Agent tab for the first time creates a draft session and syncs the current
+bases, `ragflow_search` searches chunks, and `ragflow_llm_search` uses the API model selected on
+the RAG tab to rewrite the question before searching) at the top, then the MCP server switches and
+per-server MCP tools below. The built-in tools do not use MCP and appear when the WebUI process can
+read `RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab); they are
+independent of the `MCP on/off` switch, selected by default, and can be unchecked individually. Opening the Agent tab for the first time creates a draft session and syncs the current
 MCP configuration, so the button already shows the correct switch and tool count without opening
 the MCP popover. The MCP popover lets you:
 

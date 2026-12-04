@@ -15,6 +15,7 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,15 +25,29 @@ import common
 LOCK = threading.RLock()
 CACHE_DIR = os.path.join(common.find_root(), ".cache")
 CONFIG_FILE = os.path.join(CACHE_DIR, "ragflow.json")
+TRACE_FILE = os.path.join(CACHE_DIR, "ragflow-trace.jsonl")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TRACE_LIMIT = 200
 
 DEFAULTS = {
     "base_url": "http://127.0.0.1",
     "port": 9380,
     "api_key_env": "RAGFLOW_API_KEY",
-    "timeout": 15,
+    "timeout": 30,
     "top_k": 5,
     "dataset_ids": [],
+    "llm_model": "",
+    "workflow": {
+        "rewrite": True,
+        "original": True,
+        "decompose": True,
+        "max_subqueries": 4,
+        "rerank": True,
+        "rerank_fallback": True,
+        "min_similarity": 0.3,
+        "thinking": "auto",
+        "max_attempts": 2,
+    },
 }
 
 
@@ -51,6 +66,25 @@ def _int(value, default, low, high):
     except (TypeError, ValueError):
         return default
     return max(low, min(high, number))
+
+
+def _float(value, default, low, high):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _bool(value, default=True):
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    if text in ("1", "true", "on", "yes"):
+        return True
+    if text in ("0", "false", "off", "no"):
+        return False
+    return default
 
 
 def _normalize_base(base_url, port):
@@ -87,7 +121,8 @@ def normalize_config(data=None, existing=None):
     old = existing if isinstance(existing, dict) else {}
     merged = dict(DEFAULTS)
     merged.update(old)
-    for key in ("base_url", "port", "api_key_env", "timeout", "top_k", "dataset_ids"):
+    for key in ("base_url", "port", "api_key_env", "timeout", "top_k",
+                "dataset_ids", "llm_model"):
         if key in data:
             merged[key] = data[key]
     base_url = str(merged.get("base_url") or DEFAULTS["base_url"]).strip()
@@ -101,6 +136,29 @@ def normalize_config(data=None, existing=None):
     if not isinstance(dataset_ids, list):
         dataset_ids = []
     dataset_ids = [str(x).strip() for x in dataset_ids if str(x).strip()]
+    llm_model = str(merged.get("llm_model") or "").strip()
+    old_workflow = old.get("workflow") if isinstance(old.get("workflow"), dict) else {}
+    raw_workflow = data.get("workflow") if isinstance(data.get("workflow"), dict) else {}
+    workflow = dict(DEFAULTS["workflow"])
+    workflow.update(old_workflow)
+    workflow.update(raw_workflow)
+    workflow = {
+        "rewrite": _bool(workflow.get("rewrite"), True),
+        "original": _bool(workflow.get("original"), True),
+        "decompose": _bool(workflow.get("decompose"), True),
+        "max_subqueries": _int(workflow.get("max_subqueries"), 4, 1, 6),
+        "rerank": _bool(workflow.get("rerank"), True),
+        "rerank_fallback": _bool(workflow.get("rerank_fallback"), True),
+        "min_similarity": _float(workflow.get("min_similarity"), 0.3, 0.0, 1.0),
+        "thinking": str(workflow.get("thinking") or "auto").strip().lower(),
+        "max_attempts": _int(workflow.get("max_attempts"), 2, 1, 5),
+    }
+    if workflow["thinking"] not in (
+            "auto", "default", "off", "low", "medium", "high"):
+        workflow["thinking"] = "auto"
+    if not workflow["rewrite"] and not workflow["original"]:
+        # 至少保留一种检索查询，否则工作流没有可执行的检索入口。
+        workflow["original"] = True
     # 只校验地址并保存规范化形式，避免 URL 带 /api/v1 时拼接重复。
     base_url = _normalize_base(base_url, port)
     return {
@@ -110,6 +168,8 @@ def normalize_config(data=None, existing=None):
         "timeout": timeout,
         "top_k": top_k,
         "dataset_ids": dataset_ids,
+        "llm_model": llm_model,
+        "workflow": workflow,
     }
 
 
@@ -158,7 +218,77 @@ def public_config(cfg=None):
         "timeout": cfg.get("timeout") or DEFAULTS["timeout"],
         "top_k": cfg.get("top_k") or DEFAULTS["top_k"],
         "dataset_ids": cfg.get("dataset_ids") or [],
+        "llm_model": str(cfg.get("llm_model") or ""),
+        "workflow": dict(cfg.get("workflow") or DEFAULTS["workflow"]),
     }
+
+
+def append_trace(entry):
+    """追加一条检索流程日志；写盘失败不影响检索本身。"""
+    if not isinstance(entry, dict):
+        return False
+    try:
+        line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return False
+    with LOCK:
+        try:
+            _ensure_cache()
+            lines = []
+            try:
+                with open(TRACE_FILE, "r", encoding="utf-8") as f:
+                    lines = [x for x in f if x.strip()]
+            except OSError:
+                lines = []
+            lines = (lines + [line + "\n"])[-TRACE_LIMIT:]
+            tmp = TRACE_FILE + ".tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+                os.replace(tmp, TRACE_FILE)
+            finally:
+                try:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                except OSError:
+                    pass
+            return True
+        except OSError:
+            return False
+
+
+def load_traces(limit=50):
+    """按时间倒序返回最近的检索流程日志。"""
+    try:
+        limit = max(1, min(200, int(limit)))
+    except (TypeError, ValueError):
+        limit = 50
+    with LOCK:
+        try:
+            with open(TRACE_FILE, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+        except OSError:
+            return []
+    out = []
+    for line in lines[-limit:]:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    out.reverse()
+    return out
+
+
+def clear_traces():
+    with LOCK:
+        try:
+            if os.path.exists(TRACE_FILE):
+                os.remove(TRACE_FILE)
+            return True
+        except OSError:
+            return False
 
 
 def resolve_api_key(cfg):
@@ -301,7 +431,27 @@ def retrieve(cfg, question, dataset_ids=None, top_k=None):
     }
     if ids:
         payload["dataset_ids"] = ids
-    body = _request(cfg, "retrieval", payload)
+    # 检索比连接探测慢得多，至少要给 30 秒；用户配置更高时尊重用户值。
+    retrieval_timeout = max(
+        30, _int(cfg.get("timeout"), DEFAULTS["timeout"], 1, 120))
+    retrieval_cfg = dict(cfg)
+    retrieval_cfg["timeout"] = retrieval_timeout
+    try:
+        body = _request(retrieval_cfg, "retrieval", payload)
+    except RAGFlowError as e:
+        # RAGFlow 的检索要跑向量召回和可选 rerank，冷启动时可能超过
+        # 连接探测用的短超时；超时后只重试一次，并放宽到至少 60 秒。
+        if "timed out" not in str(e).lower() and \
+                "timeout" not in str(e).lower():
+            raise
+        retry_cfg = dict(cfg)
+        retry_cfg["timeout"] = max(60, retrieval_timeout * 2)
+        try:
+            body = _request(retry_cfg, "retrieval", payload)
+        except RAGFlowError as retry_error:
+            raise RAGFlowError(
+                f"{retry_error}（检索超时，已自动重试一次；"
+                "可在 RAG 配置把超时调大，例如 60 秒）") from retry_error
     data = body.get("data")
     if isinstance(data, dict):
         chunks = data.get("chunks") or []

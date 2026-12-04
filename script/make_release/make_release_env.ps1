@@ -1,4 +1,4 @@
-﻿# ============================================================
+# ============================================================
 # make_release_env.ps1 - build the shippable release package
 #
 # .runtime is the full working environment.
@@ -872,16 +872,16 @@ begin
   Result := True;
   KeepUserData := True;
 
-  Answer := MsgBox(
-    '是否保留程序在运行期间生成的用户数据？' + #13#10 + #13#10 +
+  Answer := TaskDialogMsgBox(
+    '是否保留程序在运行期间生成的用户数据？',
     '  .cache              训练缓存、会话和附件' + #13#10 +
     '  model               本地模型权重' + #13#10 +
     '  res                 训练语料' + #13#10 +
     '  .runtime\default_workspace  Agent 工作区' + #13#10 + #13#10 +
-    '选择「是」保留数据（下次安装可直接沿用）。' + #13#10 +
-    '选择「否」连同数据一起删除。' + #13#10 +
+    '选择「保留」保留数据（下次安装可直接沿用）。' + #13#10 +
+    '选择「删除」连同数据一起删除。' + #13#10 +
     '选择「取消」放弃卸载。',
-    mbConfirmation, MB_YESNOCANCEL);
+    mbConfirmation, MB_YESNOCANCEL, ['保留', '删除'], IDYES);
 
   if Answer = IDCANCEL then
   begin

@@ -164,7 +164,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
-      rag.js            RAGFlow 连接配置、知识库列表和检索测试
+      rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页（LANHandler 托管）
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -281,8 +281,12 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
-| POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库到 `.cache/ragflow.json`（不保存 Key 本身） |
+| POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/ragflow.json`（不保存 Key 本身） |
 | POST | `/api/rag/test` | 连接 RAGFlow 并返回 `/api/v1/datasets` 知识库列表；请求体可带草稿配置，API Key 从进程环境变量读取 |
+| GET | `/api/rag/models` | RAG 页「大模型检索」下拉用：返回可用的 OpenAI 兼容 API 对话模型（不返回 Key） |
+| POST | `/api/rag/llm_retrieve` | 按工作流用指定 API 大模型改写/复核检索结果，再调用 RAGFlow 检索并返回命中片段；不生成回答、不写入会话；每次调用写一条流程日志 |
+| GET | `/api/rag/logs` | 返回最近的大模型检索流程日志（`limit` 可选），供 RAG 页「日志」页签展示 |
+| POST | `/api/rag/logs/clear` | 清空 RAG 检索流程日志 |
 | GET | `/api/rag/probe` | 探测 RAGFlow 环境变量、地址和知识库连通性，返回 `datasets` 名称/ID 列表，更新环境页缓存的 RAGFlow 状态；WebUI 启动和 RAG 页手动检测使用 |
 | POST | `/api/rag/retrieve` | 调用 RAGFlow `/api/v1/retrieval` 测试检索，返回命中片段 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
@@ -417,11 +421,22 @@ Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做
 `stream_options.include_usage`，代理不支持时自动去掉重试一次。
 
 **Agent 内置工具**：`agent_tools.py` 定义不依赖 MCP 的 RAGFlow 工具
-`ragflow_list_datasets` / `ragflow_search`。WebUI 进程能读到 RAGFlow API Key 环境变量时，
-前端工具列表会显示这两个工具，默认全选，可单独关闭；工具列表由输入区按钮以全屏面板打开，
-内置工具和 MCP 工具在同一面板里分别开关。`_agent_chat` 只把当前勾选的工具追加到
-`tools`，路由到当前进程执行，不经过 MCP。它们不受 MCP 总开关影响，也不出现在 MCP 工具列表里。
-工具结果普通文本返回给模型。
+`ragflow_list_datasets` / `ragflow_search` / `ragflow_llm_search`。WebUI 进程能读到 RAGFlow
+API Key 环境变量时，前端工具列表会显示这些工具，默认全选，可单独关闭；工具列表由输入区按钮以全屏面板打开，
+内置工具和 MCP 工具在同一面板里分别开关。`ragflow_llm_search` 使用 RAG 页保存的 API 大模型
+（`ragflow.json` 的 `llm_model`）先改写问题再检索；检索时同时使用原问题和改写查询，按
+最低相似度过滤片段，再让模型复核片段主题并优先排序复核选中的片段；复核不会丢弃原始召回，
+复核未选中任何片段时默认回退原始召回，工作流可关闭回退进入严格模式。最低相似度默认 0.3，
+可在工作流里调整。
+`ragflow_llm_search` 的执行步骤由 RAG 页「工作流」页签决定：先按问题长度/分句启发式分类，
+简单问题走直搜分支，复杂/模糊问题才走查询改写；随后用大模型把问题拆成多个短检索查询
+（例如把“五险一金”拆成社会保险、住房公积金、医疗保险等）分别检索并合并去重；检索后按
+最低相似度做证据判定，不足时降低阈值、扩大候选并循环重试，达到最多轮数后回退原始排序并
+标注低置信；证据足够后才做可选的大模型复核。思考等级支持按问题难度自动选择或固定档位；
+每次执行写入 `.cache/ragflow-trace.jsonl` 的流程日志，可在 RAG 页「日志」页签查看分类、
+查询拆分、轮次、相似度过滤、重试调整、回退和复核步骤。
+`_agent_chat` 只把当前勾选的工具追加到 `tools`，路由到当前进程执行，不经过 MCP。它们不受 MCP
+总开关影响，也不出现在 MCP 工具列表里。工具结果普通文本返回给模型。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

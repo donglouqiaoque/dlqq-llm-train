@@ -2,6 +2,188 @@
 let RAG_CFG = null;
 let RAG_LOADED = false;
 let RAG_DATASETS = [];
+let RAG_LLM_MODELS = [];
+let RAG_LLM_MODELS_LOADED = false;
+let RAG_PANE = 'config';
+
+function ragWorkflowForm() {
+  return {
+    rewrite: !!($('#wfRewrite') && $('#wfRewrite').checked),
+    original: !!($('#wfOriginal') && $('#wfOriginal').checked),
+    decompose: !!($('#wfDecompose') && $('#wfDecompose').checked),
+    max_subqueries: Math.max(1, Math.min(6,
+      Number($('#wfMaxSubqueries') && $('#wfMaxSubqueries').value) || 4)),
+    rerank: !!($('#wfRerank') && $('#wfRerank').checked),
+    rerank_fallback: !!($('#wfRerankFallback') && $('#wfRerankFallback').checked),
+    min_similarity: Math.max(0, Math.min(1,
+      Number($('#wfMinSimilarity') && $('#wfMinSimilarity').value) || 0.3)),
+    thinking: ($('#wfThinking') && $('#wfThinking').value) || 'auto',
+    max_attempts: Math.max(1, Math.min(5,
+      Number($('#wfMaxAttempts') && $('#wfMaxAttempts').value) || 2)),
+  };
+}
+
+function ragFillWorkflow(cfg) {
+  const wf = (cfg && cfg.workflow) || {};
+  if ($('#wfRewrite')) $('#wfRewrite').checked = wf.rewrite !== false;
+  if ($('#wfOriginal')) $('#wfOriginal').checked = wf.original !== false;
+  if ($('#wfDecompose')) $('#wfDecompose').checked = wf.decompose !== false;
+  if ($('#wfMaxSubqueries')) {
+    const n = Number(wf.max_subqueries);
+    $('#wfMaxSubqueries').value = Number.isFinite(n) ? n : 4;
+  }
+  if ($('#wfRerank')) $('#wfRerank').checked = wf.rerank !== false;
+  if ($('#wfRerankFallback')) $('#wfRerankFallback').checked = wf.rerank_fallback !== false;
+  if ($('#wfThinking')) {
+    const level = String(wf.thinking || 'auto');
+    $('#wfThinking').value = ['auto', 'default', 'off', 'low', 'medium', 'high']
+      .includes(level) ? level : 'auto';
+  }
+  if ($('#wfMinSimilarity')) {
+    const n = Number(wf.min_similarity);
+    $('#wfMinSimilarity').value = Number.isFinite(n) ? n : 0.3;
+  }
+  if ($('#wfMaxAttempts')) {
+    const n = Number(wf.max_attempts);
+    $('#wfMaxAttempts').value = Number.isFinite(n) ? n : 2;
+  }
+  ragRenderWorkflowModel();
+}
+
+function ragRenderWorkflowModel() {
+  const el = $('#ragWorkflowModel');
+  if (!el) return;
+  const sel = $('#ragLlmModel');
+  const text = sel && sel.value
+    ? (sel.options[sel.selectedIndex] || {}).textContent || sel.value : '';
+  el.textContent = text
+    ? `当前用于查询改写/复核的大模型：${text}`
+    : '当前未选择 API 大模型；查询改写和大模型复核需要先在「配置」页选择模型。';
+}
+
+async function loadRagLogs() {
+  const box = $('#ragLogList');
+  if (!box) return;
+  try {
+    const r = await api('rag/logs?limit=50');
+    ragRenderLogs(Array.isArray(r.logs) ? r.logs : []);
+  } catch (e) {
+    box.textContent = '';
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '读取检索日志失败：' + e.message;
+    box.appendChild(empty);
+  }
+}
+
+function ragFormatLogTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return '';
+  try {
+    return new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
+  } catch (e) {
+    return '';
+  }
+}
+
+function ragFormatLogValue(value) {
+  if (Array.isArray(value)) return value.join('、');
+  if (value && typeof value === 'object') return JSON.stringify(value);
+  return String(value == null ? '' : value);
+}
+
+function ragRenderLogs(logs) {
+  const box = $('#ragLogList');
+  if (!box) return;
+  box.textContent = '';
+  if (!logs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '暂无检索日志';
+    box.appendChild(empty);
+    return;
+  }
+  const stepLabels = {
+    classify: '问题分类',
+    thinking: '思考等级',
+    rewrite: '查询改写',
+    decompose: '查询拆分',
+    queries: '检索查询',
+    retrieve: 'RAGFlow 检索',
+    similarity_filter: '相似度过滤',
+    grade: '证据判定',
+    adjust: '重试调整',
+    fallback: '回退直搜',
+    llm_rerank: '大模型复核',
+  };
+  logs.forEach(log => {
+    const card = document.createElement('div');
+    card.className = 'raglog';
+    const head = document.createElement('div');
+    head.className = 'raglog-head';
+    const source = document.createElement('span');
+    source.className = 'tag';
+    source.textContent = log.source === 'agent' ? 'Agent 工具' : '配置页';
+    const time = document.createElement('span');
+    time.textContent = ragFormatLogTime(log.ts);
+    const q = document.createElement('span');
+    q.className = 'rq';
+    q.textContent = log.question || '（空问题）';
+    const status = document.createElement('span');
+    const ok = !log.error;
+    status.className = ok ? 'ok' : 'err';
+    status.textContent = ok
+      ? `${(log.result && log.result.count) || 0} 个片段 · ${log.duration_ms || 0} ms`
+      : '失败';
+    head.append(source, time, q, status);
+    card.appendChild(head);
+
+    const list = document.createElement('ul');
+    list.className = 'raglog-steps';
+    const steps = Array.isArray(log.steps) ? log.steps : [];
+    steps.forEach((step, index) => {
+      const li = document.createElement('li');
+      li.className = 'raglog-step';
+      const n = document.createElement('span');
+      n.className = 'n';
+      n.textContent = String(index + 1);
+      const txt = document.createElement('span');
+      txt.className = 'txt';
+      const label = document.createElement('b');
+      label.textContent = (stepLabels[step.step] || step.step || '步骤') + '：';
+      txt.appendChild(label);
+      const fields = Object.keys(step).filter(k => k !== 'step')
+        .map(k => `${k}=${ragFormatLogValue(step[k])}`).join(' · ');
+      txt.appendChild(document.createTextNode(fields || '完成'));
+      li.append(n, txt);
+      list.appendChild(li);
+    });
+    if (steps.length) card.appendChild(list);
+    if (log.error) {
+      const err = document.createElement('div');
+      err.className = 'raglog-error';
+      err.textContent = log.error;
+      card.appendChild(err);
+    }
+    box.appendChild(card);
+  });
+}
+
+function ragSetPane(name) {
+  RAG_PANE = name === 'workflow' || name === 'logs' ? name : 'config';
+  document.querySelectorAll('.ragtabs button[data-rag-pane]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.ragPane === RAG_PANE);
+  });
+  document.querySelectorAll('.ragpane').forEach(pane => {
+    pane.classList.toggle('on', pane.id ===
+      ({ config: 'ragConfigPane', workflow: 'ragWorkflowPane',
+         logs: 'ragLogsPane' }[RAG_PANE]));
+  });
+  try { localStorage.setItem('ragPane', RAG_PANE); } catch (e) { /* 忽略存储限制 */ }
+  if (RAG_PANE === 'workflow') ragRenderWorkflowModel();
+  if (RAG_PANE === 'logs') loadRagLogs();
+}
+
 
 function ragNumber(id, fallback) {
   const n = Number($('#' + id).value);
@@ -9,13 +191,18 @@ function ragNumber(id, fallback) {
 }
 
 function ragForm() {
+  const modelSel = $('#ragLlmModel');
   return {
     base_url: $('#ragBaseUrl').value.trim(),
     port: ragNumber('ragPort', 9380),
     api_key_env: $('#ragApiKeyEnv').value.trim() || 'RAGFLOW_API_KEY',
-    timeout: ragNumber('ragTimeout', 15),
+    timeout: ragNumber('ragTimeout', 30),
     top_k: ragNumber('ragTopK', 5),
     dataset_ids: [...$('#ragDatasets').selectedOptions].map(o => o.value),
+    // 模型列表尚未加载时不要用空值覆盖已保存的模型。
+    llm_model: (modelSel && modelSel.value) ||
+      (RAG_CFG && RAG_CFG.llm_model) || '',
+    workflow: ragWorkflowForm(),
   };
 }
 
@@ -104,7 +291,7 @@ function ragFillConfig(cfg) {
   RAG_CFG = cfg || {};
   $('#ragBaseUrl').value = RAG_CFG.base_url || 'http://127.0.0.1';
   $('#ragPort').value = RAG_CFG.port || 9380;
-  $('#ragTimeout').value = RAG_CFG.timeout || 15;
+  $('#ragTimeout').value = RAG_CFG.timeout || 30;
   $('#ragTopK').value = RAG_CFG.top_k || 5;
   $('#ragApiKeyEnv').value = RAG_CFG.api_key_env || 'RAGFLOW_API_KEY';
   ragRenderEnvState();
@@ -113,6 +300,37 @@ function ragFillConfig(cfg) {
     RAG_DATASETS = ids.map(id => ({ id, name: String(id) }));
   }
   ragRenderDatasets(ids);
+  ragFillWorkflow(RAG_CFG);
+  ragApplyLlmModelSelection();
+}
+
+function ragApplyLlmModelSelection() {
+  const sel = $('#ragLlmModel');
+  if (!sel || sel.disabled) return;
+  const wanted = RAG_CFG && RAG_CFG.llm_model;
+  if (wanted && [...sel.options].some(o => o.value === wanted)) {
+    sel.value = wanted;
+  }
+}
+
+async function saveRagLlmModel() {
+  const sel = $('#ragLlmModel');
+  const model = sel ? sel.value : '';
+  if (!model) return;
+  if (RAG_CFG) RAG_CFG.llm_model = model;
+  try {
+    const r = await api('rag/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ llm_model: model }),
+    });
+    if (r.ok && r.config) {
+      RAG_CFG = { ...(RAG_CFG || {}), ...r.config };
+      ragRenderEnvState();
+    }
+  } catch (e) {
+    $('#ragLlmState').textContent = '保存大模型选择失败：' + e.message;
+    $('#ragLlmState').style.color = 'var(--err)';
+  }
 }
 
 function ragRenderEnvState() {
@@ -142,6 +360,88 @@ async function loadRagConfig(force) {
     }
   } catch (e) {
     ragSetState('读取配置失败：' + e.message, false);
+  }
+}
+
+async function loadRagLlmModels(force) {
+  if (RAG_LLM_MODELS_LOADED && !force) return;
+  const sel = $('#ragLlmModel');
+  const btn = $('#btnRagLlmRetrieve');
+  if (!sel) return;
+  try {
+    const r = await api('rag/models');
+    RAG_LLM_MODELS = Array.isArray(r.models) ? r.models : [];
+    RAG_LLM_MODELS_LOADED = true;
+    let saved = '';
+    try { saved = localStorage.getItem('ragLlmModel') || ''; } catch (e) { saved = ''; }
+    const configured = (RAG_CFG && RAG_CFG.llm_model) || '';
+    const previous = configured || saved || sel.value;
+    sel.innerHTML = '';
+    if (!RAG_LLM_MODELS.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '（没有可用的 API 大模型）';
+      sel.appendChild(opt);
+      sel.disabled = true;
+      if (btn) btn.disabled = true;
+      ragRenderWorkflowModel();
+      return;
+    }
+    RAG_LLM_MODELS.forEach(item => {
+      const opt = document.createElement('option');
+      opt.value = item.name || '';
+      opt.textContent = item.label || item.name || '';
+      opt.title = item.model || item.name || '';
+      sel.appendChild(opt);
+    });
+    sel.disabled = false;
+    if (previous && RAG_LLM_MODELS.some(item => item.name === previous)) {
+      sel.value = previous;
+    }
+    if (btn) btn.disabled = false;
+    ragRenderWorkflowModel();
+    sel.onchange = () => {
+      try { localStorage.setItem('ragLlmModel', sel.value || ''); } catch (e) { /* 忽略存储限制 */ }
+      ragRenderWorkflowModel();
+      saveRagLlmModel();
+    };
+    // 首次加载时把选中的模型写回配置，Agent 内置工具才能拿到同一个模型；
+    // 配置已加载后再同步，避免提前用默认值覆盖服务端已保存的选择。
+    if (RAG_CFG && sel.value && sel.value !== configured) {
+      saveRagLlmModel();
+    }
+  } catch (e) {
+    RAG_LLM_MODELS_LOADED = false;
+    sel.innerHTML = '<option value="">读取大模型列表失败</option>';
+    sel.disabled = true;
+    if (btn) btn.disabled = true;
+    $('#ragLlmState').textContent = '读取大模型列表失败：' + e.message;
+  }
+}
+
+async function saveRagWorkflow() {
+  const workflow = ragWorkflowForm();
+  if (!workflow.rewrite && !workflow.original) {
+    toast('查询改写和原问题检索至少保留一项');
+    $('#wfOriginal').checked = true;
+    return;
+  }
+  const state = $('#ragWorkflowState');
+  try {
+    const r = await api('rag/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workflow }),
+    });
+    if (!r.ok) {
+      if (state) state.textContent = '保存失败：' + (r.error || '未知错误');
+      return;
+    }
+    RAG_CFG = { ...(RAG_CFG || {}), ...(r.config || {}) };
+    ragFillWorkflow(RAG_CFG);
+    if (state) state.textContent = '工作流已保存';
+    toast('RAG 检索工作流已保存');
+  } catch (e) {
+    if (state) state.textContent = '保存失败：' + e.message;
   }
 }
 
@@ -283,15 +583,117 @@ async function retrieveRag() {
   }
 }
 
-function ragActivate() {
-  if (!RAG_LOADED) loadRagConfig();
+async function llmRetrieveRag() {
+  const question = $('#ragQuestion').value.trim();
+  if (!question) {
+    toast('请先输入检索问题');
+    $('#ragQuestion').focus();
+    return;
+  }
+  const model = $('#ragLlmModel').value;
+  if (!model) {
+    toast('请先选择用于检索的 API 大模型');
+    return;
+  }
+  const selected = [...$('#ragDatasets').selectedOptions].map(o => o.value);
+  if (!selected.length) {
+    toast('请先选择至少一个知识库');
+    $('#ragDatasets').focus();
+    return;
+  }
+  ragSetState('正在执行检索工作流…', null);
+  $('#ragLlmState').textContent = '正在分类问题并检索知识库…';
+  $('#ragLlmState').style.color = '';
+  $('#btnRagLlmRetrieve').disabled = true;
+  try {
+    const body = ragForm();
+    body.question = question;
+    body.model = model;
+    body.dataset_ids = selected;
+    const r = await api('rag/llm_retrieve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) {
+      $('#ragLlmState').textContent = '大模型检索失败：' + ragErrorText(r.error);
+      $('#ragLlmState').style.color = 'var(--err)';
+      ragRenderResults([]);
+      ragSetState('大模型检索失败', false);
+      return;
+    }
+    ragRenderResults(r.chunks || []);
+    const query = r.query || question;
+    const count = r.count || 0;
+    const route = r.route === 'simple' ? '简单问题直搜' : '复杂问题分支';
+    const attempts = r.attempts || 1;
+    const fallback = r.fallback ? ' · 回退直搜' : '';
+    const subqueries = Array.isArray(r.subqueries) ? r.subqueries : [];
+    const splitInfo = subqueries.length ? ` · 拆分 ${subqueries.length} 个查询` : '';
+    const rerankFallback = r.rerank_fallback
+      ? ' · 复核未选中，已回退原始召回' : '';
+    if (!count) {
+      const best = typeof r.best_similarity === 'number'
+        ? `${(r.best_similarity * 100).toFixed(1)}%` : '未知';
+      const floor = typeof r.min_similarity === 'number'
+        ? `${(r.min_similarity * 100).toFixed(0)}%` : '';
+      const note = r.note ? `：${r.note}` : '';
+      $('#ragLlmState').textContent =
+        `没有找到足够相关的片段（${route} · 第 ${attempts} 轮${fallback}；` +
+        `最高相似度 ${best}${floor ? `，最低要求 ${floor}` : ''}）${note}`;
+      $('#ragLlmState').style.color = 'var(--err)';
+      ragSetState('大模型检索未命中相关片段', false);
+    } else {
+      const queryText = r.route === 'simple' ? question : query;
+      $('#ragLlmState').textContent =
+        `${route} · 第 ${attempts} 轮${fallback}${splitInfo} · 查询：${queryText} · 命中 ${count} 个片段${rerankFallback}`;
+      $('#ragLlmState').style.color = (r.low_confidence || r.rerank_fallback)
+        ? '#e3a15c' : 'var(--ok)';
+      ragSetState(`检索成功，${count} 个片段`, true);
+    }
+  } catch (e) {
+    $('#ragLlmState').textContent = '大模型检索失败：' + e.message;
+    $('#ragLlmState').style.color = 'var(--err)';
+    ragRenderResults([]);
+  } finally {
+    $('#btnRagLlmRetrieve').disabled = !$('#ragLlmModel').value;
+    if (RAG_PANE === 'logs') loadRagLogs();
+  }
+}
+
+async function ragActivate() {
+  let pane = 'config';
+  try { pane = localStorage.getItem('ragPane') || 'config'; } catch (e) { pane = 'config'; }
+  ragSetPane(pane);
+  // 先读配置里的 llm_model 和 workflow，再拉模型列表，避免首次加载时
+  // 默认模型覆盖服务端已经保存的选择。
+  await loadRagConfig();
+  await loadRagLlmModels();
+  ragRenderWorkflowModel();
+  if (RAG_PANE === 'logs') loadRagLogs();
 }
 
 if ($('#btnRagSave')) {
+  document.querySelectorAll('.ragtabs button[data-rag-pane]').forEach(btn => {
+    btn.addEventListener('click', () => ragSetPane(btn.dataset.ragPane));
+  });
   $('#btnRagSave').addEventListener('click', () => saveRagConfig('RAGFlow 配置已保存'));
   $('#btnRagTest').addEventListener('click', testRagConnection);
   $('#btnRagReload').addEventListener('click', testRagConnection);
   $('#btnRagRetrieve').addEventListener('click', retrieveRag);
+  $('#btnRagLlmRetrieve').addEventListener('click', llmRetrieveRag);
+  $('#btnRagWorkflowSave').addEventListener('click', saveRagWorkflow);
+  $('#btnRagLogsRefresh').addEventListener('click', loadRagLogs);
+  $('#btnRagLogsClear').addEventListener('click', async () => {
+    try {
+      await api('rag/logs/clear', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      ragRenderLogs([]);
+    } catch (e) {
+      toast('清空检索日志失败：' + e.message);
+    }
+  });
   $('#ragBaseUrl').addEventListener('change', ragSyncPortFromBase);
   $('#ragPort').addEventListener('change', ragSyncBasePort);
   $('#ragApiKeyEnv').addEventListener('input', ragRenderEnvState);

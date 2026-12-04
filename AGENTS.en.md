@@ -195,7 +195,7 @@ web/                    frontend, served by webui.py (no separate web server)
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
-      rag.js            RAGFlow config, dataset list, and retrieval test
+      rag.js            RAGFlow config, workflow, dataset list, retrieval tests and flow logs
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page (served by LANHandler)
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -325,8 +325,12 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
-| POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets to `.cache/ragflow.json` (never the key itself) |
+| POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/ragflow.json` (never the key itself) |
 | POST | `/api/rag/test` | connect to RAGFlow and return the `/api/v1/datasets` list; a draft config is allowed and the API key is read from the process environment |
+| GET | `/api/rag/models` | models for the RAG tab's LLM-retrieval selector: available OpenAI-compatible chat models (never returns keys) |
+| POST | `/api/rag/llm_retrieve` | run the configured retrieval workflow, using the selected API model for rewrite/review and RAGFlow for retrieval; no answer generation and no chat-history writes; every call appends a flow log |
+| GET | `/api/rag/logs` | return recent LLM-retrieval flow logs (`limit` optional) for the RAG tab's Logs pane |
+| POST | `/api/rag/logs/clear` | clear the RAG retrieval flow logs |
 | GET | `/api/rag/probe` | probe the RAGFlow environment variable, address and dataset connectivity, return the `datasets` name/ID list, and refresh the cached RAGFlow status shown on the Environment page; used at WebUI startup and by the RAG tab's manual check |
 | POST | `/api/rag/retrieve` | call RAGFlow `/api/v1/retrieval` for a retrieval test and return matched chunks |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
@@ -479,12 +483,32 @@ the session JSON under `usage_totals` and survive reopening. Non-Ollama API stre
 `stream_options.include_usage` and retry once without it when the proxy rejects the option.
 
 **Agent built-in tools**: `agent_tools.py` defines MCP-free RAGFlow tools
-`ragflow_list_datasets` / `ragflow_search`. When the WebUI process can read the RAGFlow API key
-environment variable, the tool list shows both tools (selected by default, individually
-toggleable); the composer tool button opens a full-screen panel containing both built-in and MCP
-tools. `_agent_chat` appends only the selected definitions to `tools` and routes them inside
-the current process instead of MCP. They are independent of the MCP master switch and are not
-listed as MCP tools.
+`ragflow_list_datasets` / `ragflow_search` / `ragflow_llm_search`. When the WebUI process can read
+the RAGFlow API key environment variable, the tool list shows these tools (selected by default,
+individually toggleable); the composer tool button opens a full-screen panel containing both
+built-in and MCP tools. `ragflow_llm_search` uses the API model saved by the RAG tab
+(`llm_model` in `ragflow.json`) to rewrite the question before retrieval; it searches with both the
+original question and the rewritten query, filters by a minimum similarity, then puts the reviewed
+chunks first without discarding the original recall. When the review selects no chunks it falls back
+to the original recall by default; strict mode can be enabled in Workflow to return empty instead.
+The default minimum similarity is 0.3 and can be changed in Workflow. If no model is selected, the
+call returns a clear error.
+The retrieval steps are controlled by the RAG tab's Workflow pane: a length/clause heuristic first
+classifies simple questions (direct retrieval) versus complex/ambiguous questions (query rewrite).
+The question is then decomposed into multiple short queries (for example “五险一金” becomes social
+insurance, housing fund, medical insurance, etc.), each searched separately and merged/deduped.
+Retrieval is graded by the minimum similarity; failures retry with a lower threshold and wider
+candidate set up to a configurable attempt limit, then fall back to raw ranking with a
+low-confidence marker. Optional LLM review runs only after evidence passes. Thinking level
+(automatic by question difficulty or a fixed off/low/medium/high level) is also configurable. Every
+call appends a flow log to `.cache/ragflow-trace.jsonl`, shown in the RAG tab's
+Logs pane for both Config-tab and Agent runs (classification, attempts, hit counts, adjustments,
+fallback, duration and errors).
+`_agent_chat` only appends the selected definitions to `tools` and routes them inside the current
+process instead of MCP. They are independent of the MCP master switch and are not listed as MCP
+tools. `_agent_chat` appends only the selected definitions to `tools` and
+routes them inside the current process instead of MCP. They are independent of the MCP master
+switch and are not listed as MCP tools.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at

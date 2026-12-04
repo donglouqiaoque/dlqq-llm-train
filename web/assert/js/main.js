@@ -16,6 +16,20 @@ function emptyHint() {
     $('#chatBox').appendChild(el('div', 'empty', '选一个模型，输入问题开始对话'));
   }
 }
+function chatThinkPreviewText(think) {
+  if (!think || !think.pre) return '';
+  const lines = String(think.pre.textContent || '')
+    .split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const last = lines.length ? lines[lines.length - 1] : '';
+  return last.length > 110 ? last.slice(0, 110) + '…' : last;
+}
+
+function updateChatThinkPreview(think) {
+  if (!think || !think.preview) return;
+  think.preview.textContent = chatThinkPreviewText(think);
+  think.preview.title = think.preview.textContent;
+}
+
 function renderMsg(role, text, ts, historyIndex) {
   const parts = contentParts(text);
   text = parts.text;
@@ -35,16 +49,18 @@ function renderMsg(role, text, ts, historyIndex) {
   const bubble = el('div', 'bubble');
   let think = null;
   if (role !== 'user') {
-    const box = el('details', 'thinking');
-    box.style.display = 'none';
+    const boxEl = el('details', 'thinking');
+    boxEl.style.display = 'none';
     const summary = el('summary');
-    summary.appendChild(el('span', '', '思考过程'));
+    summary.appendChild(el('span', 'think-label', '思考过程'));
+    const preview = el('span', 'think-preview', '');
+    summary.appendChild(preview);
     summary.appendChild(el('span', 'msgtime', nowStamp()));
-    box.appendChild(summary);
+    boxEl.appendChild(summary);
     const pre = el('pre', '');
-    box.appendChild(pre);
-    bubble.appendChild(box);
-    think = { box, pre };
+    boxEl.appendChild(pre);
+    bubble.appendChild(boxEl);
+    think = { box: boxEl, pre, preview };
   }
   const body = el('div', 'body', text || '');
   body.dataset.raw = text || '';
@@ -642,6 +658,7 @@ async function send() {
             think.box.style.display = '';
             think.box.open = false;
             think.pre.textContent += data.text || '';
+            updateChatThinkPreview(think);
             chatScrollIf(stick);
           }
         } else if (ev[1] === 'token') {
@@ -657,6 +674,7 @@ async function send() {
           if (data.reasoning && think && !think.pre.textContent) {
             think.box.style.display = '';
             think.pre.textContent = data.reasoning;
+            updateChatThinkPreview(think);
           }
           flushStreamMarkdown(body, acc);
           if (data.usage) {

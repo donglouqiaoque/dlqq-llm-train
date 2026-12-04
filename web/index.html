@@ -391,68 +391,214 @@
   </section>
 
   <section id="rag">
-    <div class="row">
-      <h2 style="margin:0;font-size:18px">RAG / RAGFlow</h2>
+    <div class="ragtabs">
+      <button type="button" class="on" data-rag-pane="config">配置</button>
+      <button type="button" data-rag-pane="workflow">工作流</button>
+      <button type="button" data-rag-pane="logs">日志</button>
       <span class="muted" id="ragState">未连接</span>
     </div>
-    <div class="muted" style="margin-bottom:10px">
-      连接本地或远程 RAGFlow HTTP API。默认端口 9380；API Key 从环境变量读取，
-      默认变量名 <code>RAGFLOW_API_KEY</code>。这里只保存变量名，不保存 Key 本身；
-      修改系统环境变量后需要重启 WebUI 才会生效。
+
+    <div class="ragpane on" id="ragConfigPane">
+      <div class="muted raghelp">
+        连接本地或远程 RAGFlow HTTP API。默认端口 9380；API Key 从环境变量读取，
+        默认变量名 <code>RAGFLOW_API_KEY</code>。这里只保存变量名，不保存 Key 本身；
+        修改系统环境变量后需要重启 WebUI 才会生效。
+      </div>
+      <div class="ragconfig">
+        <div class="envfield rag-service">
+          <label class="k">服务地址</label>
+          <input id="ragBaseUrl" type="text" placeholder="http://127.0.0.1">
+        </div>
+        <div class="envfield rag-port">
+          <label class="k">端口</label>
+          <input id="ragPort" type="number" min="1" max="65535" step="1" placeholder="9380">
+        </div>
+        <div class="envfield rag-apikey">
+          <label class="k">API Key 环境变量</label>
+          <input id="ragApiKeyEnv" type="text" placeholder="RAGFLOW_API_KEY"
+                 autocomplete="off" spellcheck="false">
+          <span class="muted" id="ragEnvState">未检测环境变量</span>
+        </div>
+        <div class="envfield rag-timeout">
+          <label class="k">超时（秒）</label>
+          <input id="ragTimeout" type="number" min="1" max="120" step="1" placeholder="30">
+        </div>
+        <div class="envfield rag-topk">
+          <label class="k">返回片段数</label>
+          <input id="ragTopK" type="number" min="1" max="100" step="1" placeholder="5">
+        </div>
+      </div>
+      <div class="row rag-actions">
+        <button id="btnRagSave">保存配置</button>
+        <button id="btnRagTest" class="primary">测试连接 / 拉取知识库</button>
+        <span class="muted" id="ragTestState">未检测</span>
+      </div>
+      <div class="ragpanels">
+        <div class="ragpanel">
+          <div class="panehead">
+            <span>知识库</span>
+            <button id="btnRagReload" type="button">刷新</button>
+          </div>
+          <select id="ragDatasets" multiple size="10" title="Ctrl/Cmd 多选"></select>
+          <div class="muted rag-dataset-state" id="ragDatasetState">
+            未拉取知识库；点击「测试连接 / 拉取知识库」
+          </div>
+        </div>
+        <div class="ragpanel">
+          <div class="panehead">
+            <span>检索测试</span>
+            <span class="muted">只用于验证连接，不写入会话</span>
+          </div>
+          <div class="row oneline rag-llmbar">
+            <label for="ragLlmModel">大模型</label>
+            <select id="ragLlmModel" title="选择用于改写检索问题的 API 模型"></select>
+            <button id="btnRagLlmRetrieve" class="primary" type="button">大模型检索</button>
+          </div>
+          <div class="muted rag-llm-state" id="ragLlmState">
+            选择 API 大模型后，可让它改写问题并返回 RAGFlow 检索片段
+          </div>
+          <div class="row oneline rag-query">
+            <input id="ragQuestion" type="text" placeholder="输入测试问题，例如：退货的钱什么时候到？">
+            <button id="btnRagRetrieve">检索</button>
+          </div>
+          <div class="muted" id="ragRetrieveState">未检索</div>
+          <div class="ragresults" id="ragResults">
+            <div class="empty">选择知识库并输入问题后测试检索</div>
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="ragconfig">
-      <div class="envfield">
-        <label class="k">服务地址</label>
-        <input id="ragBaseUrl" type="text" placeholder="http://127.0.0.1">
-      </div>
-      <div class="envfield rag-narrow">
-        <label class="k">端口</label>
-        <input id="ragPort" type="number" min="1" max="65535" step="1" placeholder="9380">
-      </div>
-      <div class="envfield rag-wide">
-        <label class="k">API Key 环境变量</label>
-        <input id="ragApiKeyEnv" type="text" placeholder="RAGFLOW_API_KEY"
-               autocomplete="off" spellcheck="false">
-        <span class="muted" id="ragEnvState">未检测环境变量</span>
-      </div>
-      <div class="envfield rag-narrow">
-        <label class="k">超时（秒）</label>
-        <input id="ragTimeout" type="number" min="1" max="120" step="1" placeholder="15">
-      </div>
-      <div class="envfield rag-narrow">
-        <label class="k">返回片段数</label>
-        <input id="ragTopK" type="number" min="1" max="100" step="1" placeholder="5">
-      </div>
-    </div>
-    <div class="row rag-actions">
-      <button id="btnRagSave">保存配置</button>
-      <button id="btnRagTest" class="primary">测试连接 / 拉取知识库</button>
-      <span class="muted" id="ragTestState">未检测</span>
-    </div>
-    <div class="ragpanels">
-      <div class="ragpanel">
+
+    <div class="ragpane" id="ragWorkflowPane">
+      <div class="ragworkflow">
         <div class="panehead">
-          <span>知识库</span>
-          <button id="btnRagReload" type="button">刷新</button>
+          <span>检索工作流</span>
+          <span class="muted">分类分支 + 证据判定 + 重试循环 + 直搜回退</span>
         </div>
-        <select id="ragDatasets" multiple size="10" title="Ctrl/Cmd 多选"></select>
-        <div class="muted rag-dataset-state" id="ragDatasetState">
-          未拉取知识库；点击「测试连接 / 拉取知识库」
+        <div class="wfgraph" aria-label="检索工作流示意图">
+          <div class="wfgraph-title">默认流程</div>
+          <div class="wfgraph-row">
+            <span class="wfnode">开始</span><span class="wfarrow">→</span>
+            <span class="wfnode wfnode-branch">问题分类</span>
+          </div>
+          <div class="wfbranches">
+            <div class="wfbranch">
+              <span class="wftag">简单明确</span>
+              <span class="wfnode">查询拆分</span><span class="wfarrow">→</span>
+              <span class="wfnode">多查询检索</span><span class="wfarrow">→</span>
+              <span class="wfnode">证据判定</span>
+            </div>
+            <div class="wfbranch">
+              <span class="wftag">复杂/模糊</span>
+              <span class="wfnode">查询改写</span><span class="wfarrow">→</span>
+              <span class="wfnode">查询拆分</span><span class="wfarrow">→</span>
+              <span class="wfnode">多查询检索</span><span class="wfarrow">→</span>
+              <span class="wfnode">证据判定</span>
+            </div>
+          </div>
+          <div class="wfgraph-row">
+            <span class="wfnode wfnode-pass">证据足够</span><span class="wfarrow">→</span>
+            <span class="wfnode">大模型复核（仅排序）</span><span class="wfarrow">→</span>
+            <span class="wfnode">输出</span>
+          </div>
+          <div class="wfgraph-row wfgraph-loop">
+            <span class="wfnode wfnode-loop">证据不足</span><span class="wfarrow">→</span>
+            <span class="wfnode">降低阈值/扩大候选</span><span class="wfarrow">↺ 回到检索</span>
+          </div>
+          <div class="wfgraph-row">
+            <span class="wfnode wfnode-fail">达到重试上限</span><span class="wfarrow">→</span>
+            <span class="wfnode">回退直搜（标注低置信）</span><span class="wfarrow">→</span>
+            <span class="wfnode">输出</span>
+          </div>
+        </div>
+        <div class="wfstep">
+          <label class="wfcheck" for="wfDecompose">
+            <input type="checkbox" id="wfDecompose" checked>
+            <span>查询拆分：多关键词检索</span>
+          </label>
+          <div class="muted">把“公司不交五险一金违法吗”拆成社会保险、住房公积金、医疗保险、用人单位等短查询分别检索；这是解决整句检索召不回具体法条的关键步骤。</div>
+        </div>
+        <div class="wfstep wfthreshold">
+          <label for="wfMaxSubqueries">最多拆分查询数</label>
+          <input id="wfMaxSubqueries" type="number" min="1" max="6" step="1" value="4">
+          <span class="muted">每个拆分查询单独检索，结果按相似度合并去重。</span>
+        </div>
+        <div class="wfstep">
+          <label class="wfcheck" for="wfRewrite">
+            <input type="checkbox" id="wfRewrite" checked>
+            <span>复杂问题分支：查询改写</span>
+          </label>
+          <div class="muted">简单明确的问题走直搜 + 拆分；复杂/模糊问题先改写成一条完整查询，再拆分检索。</div>
+        </div>
+        <div class="wfstep">
+          <label class="wfcheck" for="wfOriginal">
+            <input type="checkbox" id="wfOriginal" checked>
+            <span>复杂问题分支：保留原问题检索</span>
+          </label>
+          <div class="muted">改写后同时用原问题检索一次，保留精确语义；关闭后复杂分支只检索改写查询。</div>
+        </div>
+        <div class="wfstep">
+          <label class="wfcheck" for="wfRerank">
+            <input type="checkbox" id="wfRerank" checked>
+            <span>证据足够后：大模型复核</span>
+          </label>
+          <div class="muted">复核只负责排序和挑重点；复核未选中任何片段时，默认回退原始召回，避免正确法条被误删。</div>
+        </div>
+        <div class="wfstep">
+          <label class="wfcheck" for="wfRerankFallback">
+            <input type="checkbox" id="wfRerankFallback" checked>
+            <span>复核未选中时回退原始召回</span>
+          </label>
+          <div class="muted">关闭后进入严格模式：复核认为全部不相关时返回空。建议保持开启。</div>
+        </div>
+        <div class="wfstep wfthreshold">
+          <label for="wfThinking">思考等级</label>
+          <select id="wfThinking">
+            <option value="auto">自动（按问题难度）</option>
+            <option value="default">模型默认</option>
+            <option value="off">关闭</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+          <span class="muted">自动档会按问题长度和分句数量选择低/中/高；也可固定档位。</span>
+        </div>
+        <div class="wfstep wfthreshold">
+          <label for="wfMinSimilarity">最低相似度</label>
+          <input id="wfMinSimilarity" type="number" min="0" max="1" step="0.05" value="0.3">
+          <span class="muted">0～1，默认 0.3；第一次检索低于该值时进入重试循环。</span>
+        </div>
+        <div class="wfstep wfthreshold">
+          <label for="wfMaxAttempts">最多检索轮数</label>
+          <input id="wfMaxAttempts" type="number" min="1" max="5" step="1" value="2">
+          <span class="muted">证据不足时降低阈值、扩大候选后重试；达到轮数仍不足则回退直搜。</span>
+        </div>
+        <div class="wfstep">
+          <label>返回片段数</label>
+          <span class="muted">使用「配置」页的返回片段数；工作流只决定检索和过滤步骤。</span>
+        </div>
+        <div class="row">
+          <button id="btnRagWorkflowSave" class="primary" type="button">保存工作流</button>
+          <span class="muted" id="ragWorkflowState"></span>
+        </div>
+        <div class="muted" id="ragWorkflowModel"></div>
+        <div class="muted">提示：只有复杂问题分支的查询改写和证据通过后的复核需要 API 大模型；简单问题走直搜。</div>
+      </div>
+    </div>
+
+    <div class="ragpane" id="ragLogsPane">
+      <div class="raglogbar">
+        <div class="panehead">
+          <span>检索日志</span>
+          <span class="muted">配置页和 Agent 的每次大模型检索流程</span>
+        </div>
+        <div class="raglogactions">
+          <button id="btnRagLogsRefresh" type="button">刷新</button>
+          <button id="btnRagLogsClear" type="button">清空</button>
         </div>
       </div>
-      <div class="ragpanel">
-        <div class="panehead">
-          <span>检索测试</span>
-          <span class="muted">只用于验证连接，不写入会话</span>
-        </div>
-        <div class="row oneline rag-query">
-          <input id="ragQuestion" type="text" placeholder="输入测试问题，例如：退货的钱什么时候到？">
-          <button id="btnRagRetrieve">检索</button>
-        </div>
-        <div class="muted" id="ragRetrieveState">未检索</div>
-        <div class="ragresults" id="ragResults">
-          <div class="empty">选择知识库并输入问题后测试检索</div>
-        </div>
+      <div class="raglogs" id="ragLogList">
+        <div class="empty">暂无检索日志</div>
       </div>
     </div>
   </section>

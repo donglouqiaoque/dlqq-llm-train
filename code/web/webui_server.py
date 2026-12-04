@@ -365,6 +365,25 @@ class Handler(BaseHTTPRequestHandler):
             status = ragflow_client.probe(timeout=4)
             STATE["ragflow_status"] = status
             self._json({"ok": True, "ragflow": status})
+        elif path == "/api/rag/models":
+            # RAG 页的“大模型检索”只列 API 对话模型，本地字符级模型不适合
+            # 做检索词改写；这里不返回任何 Key。
+            models = []
+            for item in list_chat_configs():
+                if item.get("backend") != "openai":
+                    continue
+                models.append({
+                    "name": item.get("name") or "",
+                    "label": item.get("label") or item.get("name") or "",
+                    "model": item.get("model") or "",
+                    "api_id": item.get("api_id") or "",
+                    "tool_use": item.get("tool_use") or "unknown",
+                })
+            self._json({"ok": True, "models": models})
+        elif path == "/api/rag/logs":
+            limit = (qs.get("limit") or ["50"])[0]
+            self._json({"ok": True,
+                        "logs": ragflow_client.load_traces(limit)})
         elif path == "/api/openai/configs":
             self._json({"ok": True,
                         "apis": [public_openai_api(a) for a in load_openai_apis()],
@@ -474,6 +493,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._rag_test(body)
             elif path == "/api/rag/retrieve":
                 self._rag_retrieve(body)
+            elif path == "/api/rag/llm_retrieve":
+                self._rag_llm_retrieve(body)
+            elif path == "/api/rag/logs/clear":
+                ragflow_client.clear_traces()
+                self._json({"ok": True})
             elif path == "/api/mcp/test":
                 self._mcp_test(body)
             elif path == "/api/mcp/detect":
@@ -1266,6 +1290,42 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(502, str(e))
         self._json({"ok": True, "chunks": chunks, "count": len(chunks),
                     "config": ragflow_client.public_config(cfg)})
+
+    def _rag_llm_retrieve(self, body):
+        question = str(body.get("question") or "").strip()
+        if not question:
+            return self._err(400, "检索问题不能为空")
+        try:
+            cfg = self._rag_config_from_body(body)
+        except ragflow_client.RAGFlowError as e:
+            return self._err(400, str(e))
+        dataset_ids = body.get("dataset_ids")
+        if not isinstance(dataset_ids, list) or not dataset_ids:
+            dataset_ids = cfg.get("dataset_ids") or []
+        if not dataset_ids:
+            return self._err(400, "请至少选择一个知识库")
+        model = str(body.get("model") or "").strip() or None
+        try:
+            result = agent_tools.llm_retrieve(
+                question, dataset_ids=dataset_ids,
+                top_k=body.get("top_k"), model=model, cfg=cfg,
+                source="rag")
+        except ValueError as e:
+            return self._err(400, str(e))
+        except ragflow_client.RAGFlowError as e:
+            return self._err(502, str(e))
+        except openai_client.OpenAIError as e:
+            return self._err(502, f"大模型检索失败：{e}")
+        except (OSError, urllib.error.URLError) as e:
+            return self._err(502, f"大模型检索失败：{type(e).__name__}: {e}")
+        self._json({
+            "ok": True,
+            **result,
+            # 兼容旧前端字段名；新字段是 rewritten_query。
+            "query": result.get("rewritten_query") or question,
+            "original_question": question,
+            "config": ragflow_client.public_config(cfg),
+        })
 
     def _openai_model_save(self, body):
         api_id = str(body.get("api_id") or "").strip()
