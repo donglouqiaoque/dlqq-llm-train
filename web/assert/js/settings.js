@@ -66,7 +66,7 @@ let TORCH_CATEGORIES = [
     subs: [], channel: 'cu126' },
   { id: 'amd', label: 'GPU (AMD)', sub_type: 'number', sub_label: 'ROCm',
     subs: [], channel: 'rocm' },
-  { id: 'apple', label: 'GPU (Apple)', sub_type: 'none', subs: [], channel: 'mps' },
+  { id: 'apple', label: 'GPU (Apple)', sub_type: 'none', subs: [], channel: '' },
   { id: 'xpu', label: 'XPU', sub_type: 'none', subs: [], channel: 'xpu' },
   { id: 'npu', label: 'NPU', sub_type: 'none', subs: [], channel: '' },
   { id: 'hpu', label: 'HPU', sub_type: 'none', subs: [], channel: '' },
@@ -104,6 +104,51 @@ function cudaFieldValue(gpu, installedChannel) {
   }
   return '';
 }
+
+function firstAccelerator(r) {
+  const list = (r && r.info && Array.isArray(r.info.devices) && r.info.devices) ||
+    (r && r.system && Array.isArray(r.system.devices) && r.system.devices) || [];
+  let hit = list.find(d => d && d.type && d.type !== 'cpu');
+  if (!hit && r && r.system && r.system.chip &&
+      r.system.chip.type && r.system.chip.type !== 'cpu') {
+    hit = r.system.chip;
+  }
+  return hit || null;
+}
+
+function deviceCategory(device) {
+  const t = String((device && device.type) || '').toLowerCase();
+  const b = String((device && device.backend) || '').toLowerCase();
+  if (t === 'cuda' || t === 'nvidia') return b === 'amd' ? 'amd' : 'nvidia';
+  if (t === 'amd') return 'amd';
+  if (t === 'mps' || t === 'apple') return 'apple';
+  if (t === 'xpu') return 'xpu';
+  if (t === 'npu' || t === 'hpu' || t === 'xla' || t === 'mtia') return t;
+  return 'cpu';
+}
+
+function installedRocm(torchVersion) {
+  const m = /\+rocm([0-9.]+)/.exec(torchVersion || '');
+  return m ? m[1] : '';
+}
+
+function rocmFieldValue(device, torchVersion) {
+  const installed = installedRocm(torchVersion);
+  if (installed) return installed;
+  const raw = String((device && device.version) || '').trim();
+  const m = /[0-9]+\.[0-9]+/.exec(raw);
+  return m ? m[0] : '';
+}
+
+function deviceSub(device, installedTorch, gpu) {
+  const cat = deviceCategory(device);
+  if (cat === 'nvidia') {
+    const m = /\+(cu\d+)/.exec(installedTorch || '');
+    return cudaFieldValue(gpu, m ? m[1] : '');
+  }
+  if (cat === 'amd') return rocmFieldValue(device, installedTorch);
+  return '';
+}
 function updateTorchCategory(selectedSub, fillVersion) {
   const cat = TORCH_CATEGORIES.find(c => c.id === $('#envTorchCategory').value);
   const sub = $('#envTorchSub');
@@ -114,7 +159,7 @@ function updateTorchCategory(selectedSub, fillVersion) {
     wrap.style.display = 'inline-flex';
     prefix.textContent = cat.id === 'amd' ? 'rocm' : 'cu';
     sub.disabled = false;
-    sub.placeholder = '例如 12.6';
+    sub.placeholder = cat.id === 'amd' ? '例如 6.2' : '例如 12.6';
     const values = cat.subs.map(x => x.value);
     if (selectedSub) {
       // 检测环境即使还没装 torch，也会根据驱动推荐一个 CUDA 版本；
@@ -228,13 +273,16 @@ function renderEnv(r) {
   const gpu = r.system && r.system.gpu;
   const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
   const installedTorch = (info && info.torch_version) || '';
-  const iv = /\+(cpu|cu\d+|xpu)/.exec(installedTorch);
-  const detectedSub = cudaFieldValue(gpu, iv ? iv[1] : '');
+  const activeDevice = firstAccelerator(r);
+  const iv = /\+(cpu|cu\d+|xpu|rocm[0-9.]+)/.exec(installedTorch);
+  const detectedSub = activeDevice
+    ? deviceSub(activeDevice, installedTorch, gpu)
+    : cudaFieldValue(gpu, iv ? iv[1] : '');
   if (iv) {
     const catId = torchCategoryId(iv[1]);
     const cat = TORCH_CATEGORIES.find(c => c.id === catId);
     if (cat && cat.sub_type === 'number') {
-      const val = torchChannelSub(iv[1]);
+      const val = detectedSub;
       if (val && !cat.subs.some(x => x.value === val)) {
         cat.subs.push({ value: val, channel: iv[1],
                         torch: installedTorch.split('+')[0] });
@@ -245,7 +293,14 @@ function renderEnv(r) {
       updateTorchCategory(cat.sub_type === 'number' ? detectedSub : '', false);
     }
   }
-  if (gpu && gpu.nvidia) {
+  if (activeDevice) {
+    const catId = deviceCategory(activeDevice);
+    const cat = TORCH_CATEGORIES.find(c => c.id === catId);
+    if (cat) {
+      $('#envTorchCategory').value = catId;
+      updateTorchCategory(cat.sub_type === 'number' ? detectedSub : '', false);
+    }
+  } else if (gpu && gpu.nvidia) {
     $('#envTorchCategory').value = 'nvidia';
     updateTorchCategory(detectedSub, false);
   }
@@ -281,14 +336,32 @@ function renderEnv(r) {
     if (!info || !info.torch) return '';
     const raw = info.torch_version || '';
     const base = raw.split('+', 1)[0] || '版本未知';
+    const active = firstAccelerator(r);
     let chip = info.cuda ? 'GPU (NVIDIA)' : 'CPU';
     let driver = '';
-    const m = /\+(cu\d+)/.exec(raw);
-    if (m) {
-      chip = 'GPU (NVIDIA)';
-      driver = m[1].slice(2, -1) + '.' + m[1].slice(-1);
-    } else if (/\+(xpu)/.test(raw)) {
-      chip = 'XPU';
+    if (active) {
+      const cat = deviceCategory(active);
+      const labels = {
+        nvidia: 'GPU (NVIDIA)', amd: 'GPU (AMD)', apple: 'GPU (Apple)',
+        xpu: 'XPU', npu: 'NPU', hpu: 'HPU', xla: 'XLA / TPU',
+        mtia: 'MTIA', cpu: 'CPU',
+      };
+      chip = labels[cat] || chip;
+      if (cat === 'nvidia') {
+        const m = /\+(cu\d+)/.exec(raw);
+        if (m) driver = m[1].slice(2, -1) + '.' + m[1].slice(-1);
+      } else if (cat === 'amd') {
+        const rocm = installedRocm(raw) || rocmFieldValue(active, '');
+        if (rocm) driver = 'ROCm ' + rocm;
+      }
+    } else {
+      const m = /\+(cu\d+)/.exec(raw);
+      if (m) {
+        chip = 'GPU (NVIDIA)';
+        driver = m[1].slice(2, -1) + '.' + m[1].slice(-1);
+      } else if (/\+(xpu)/.test(raw)) {
+        chip = 'XPU';
+      }
     }
     return [base, chip, driver].filter(Boolean).join(' ');
   })();
@@ -328,7 +401,9 @@ async function backfillEnvLog() {
     const raw = r.raw || '';
     if (!raw) return;
     envReset();
-    envWrite(raw);
+    // xterm 的 convertEol=false：单独一个 \n 只会下移、不会回到行首。
+    // 历史日志是清洗后的普通文本，这里补成 CRLF，避免整段日志逐行右移。
+    envWrite(raw.replace(/\r?\n/g, '\r\n'));
     requestAnimationFrame(fitEnvTerm);
   } catch (e) { /* 日志补页失败不阻断页面 */ }
 }
@@ -392,9 +467,15 @@ async function installEnv() {
   if (!hit && cat.id === 'nvidia' && sub) {
     torchIndex = 'cu' + sub.replace(/\./g, '');
   } else if (!hit && cat.id === 'amd' && sub) {
-    torchIndex = 'rocm' + sub.replace(/\./g, '');
+    // ROCm wheel 源使用带小数点的版本，例如 rocm6.2。
+    torchIndex = 'rocm' + sub;
   }
-  if (!torchIndex) return toast('这个 PyTorch 芯片类型暂时没有可安装的构建');
+  if (!torchIndex && cat.id !== 'apple') {
+    return toast('这个 PyTorch 芯片类型暂时没有可安装的构建');
+  }
+  if (cat.id === 'amd' && !sub) {
+    return toast('请填写 ROCm 版本，例如 6.2');
+  }
   const body = {
     torch_index: torchIndex,
     torch_category: cat.id,
@@ -428,22 +509,28 @@ async function autoDetectEnv() {
   const tv = (info && info.torch_version) || '';
   let catId = 'cpu';
   let sub = '';
-  const iv = /\+(cpu|cu\d+|xpu)/.exec(tv);
-  if (gpu && gpu.nvidia) {
-    catId = 'nvidia';
-    sub = cudaFieldValue(gpu, iv ? iv[1] : '');
-    if (!sub && !ENV_TORCH_UNSUPPORTED) {
+  const active = firstAccelerator(r);
+  if (active) {
+    catId = deviceCategory(active);
+    sub = deviceSub(active, tv, gpu);
+    if (catId === 'nvidia' && !sub && !ENV_TORCH_UNSUPPORTED) {
       const idx = (r.system && r.system.torch_recommend && r.system.torch_recommend.index) || '';
       const m = /^cu(\d+)$/.exec(idx);
       if (m) sub = m[1].slice(0, -1) + '.' + m[1].slice(-1);
     }
-  } else if (iv && /^cu\d+$/.test(iv[1])) {
-    catId = 'nvidia';
-    sub = iv[1].slice(2, -1) + '.' + iv[1].slice(-1);
-  } else if (iv && iv[1] === 'xpu') {
-    catId = 'xpu';
-  } else if (/Mac/i.test(navigator.userAgent || '')) {
-    catId = 'apple';
+  } else {
+    const iv = /\+(cpu|cu\d+|xpu|rocm[0-9.]+)/.exec(tv);
+    if (iv && /^cu\d+$/.test(iv[1])) {
+      catId = 'nvidia';
+      sub = iv[1].slice(2, -1) + '.' + iv[1].slice(-1);
+    } else if (iv && /^rocm[0-9.]+$/.test(iv[1])) {
+      catId = 'amd';
+      sub = iv[1].slice(4);
+    } else if (iv && iv[1] === 'xpu') {
+      catId = 'xpu';
+    } else if (/Mac/i.test(navigator.userAgent || '')) {
+      catId = 'apple';
+    }
   }
   const sel = $('#envTorchCategory');
   if ([...sel.options].some(o => o.value === catId)) sel.value = catId;
@@ -454,7 +541,8 @@ async function autoDetectEnv() {
     toast('未找到可用的 PyTorch 版本');
   } else {
     const label = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : catId;
-    toast('已检测芯片类型：' + label + (sub ? ' / CUDA ' + sub : ''));
+    const unit = catId === 'nvidia' ? ' / CUDA ' : (catId === 'amd' ? ' / ROCm ' : '');
+    toast('已检测芯片类型：' + label + (sub ? unit + sub : ''));
   }
 }
 

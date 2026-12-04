@@ -437,6 +437,8 @@ try {
     $ProjectLicense = Join-Path $ProjectDir 'LICENSE'
     $Notices = Join-Path $ProjectDir 'THIRD-PARTY-NOTICES.txt'
     $BundledLibsNotice = Join-Path $ProjectDir 'licenses\PYTHON-BUNDLED-LIBS.txt'
+    $DemoModelDir = Join-Path $ProjectDir 'model\chat_demo'
+    $DemoResDir = Join-Path $ProjectDir 'res\chat_demo'
 
     $required = @(
         @{ Path = $StartExe;       Name = '.runtime\start.exe (run compile_start first)' },
@@ -449,7 +451,9 @@ try {
         @{ Path = $LibsDir;        Name = 'MCP dependency jars' },
         @{ Path = $ProjectLicense; Name = 'LICENSE' },
         @{ Path = $Notices;        Name = 'THIRD-PARTY-NOTICES.txt' },
-        @{ Path = $BundledLibsNotice; Name = 'licenses\PYTHON-BUNDLED-LIBS.txt' }
+        @{ Path = $BundledLibsNotice; Name = 'licenses\PYTHON-BUNDLED-LIBS.txt' },
+        @{ Path = $DemoModelDir;   Name = 'model\chat_demo' },
+        @{ Path = $DemoResDir;     Name = 'res\chat_demo' }
     )
     foreach ($item in $required) {
         if (-not (Test-Path -LiteralPath $item.Path)) {
@@ -683,6 +687,10 @@ $([IO.File]::ReadAllText($BaseLicense))
     Copy-TreeFiltered (Join-Path $ProjectDir 'code') (Join-Path $NewBin 'code') @('__pycache__') @('*.pyc', '*.pyo')
     Copy-TreeFiltered (Join-Path $ProjectDir 'web') (Join-Path $NewBin 'web') @('__pycache__') @('*.pyc', '*.pyo')
     Copy-Tree (Join-Path $ProjectDir 'properties') (Join-Path $NewBin 'properties')
+    # Ship the built-in chat_demo corpus and trained model so a fresh install
+    # can run the demo without downloading corpus or weights.
+    Copy-Tree $DemoModelDir (Join-Path $NewBin 'model\chat_demo')
+    Copy-Tree $DemoResDir (Join-Path $NewBin 'res\chat_demo')
 
     # README files are repository documentation, not part of the installed
     # product; the release intentionally does not ship them.
@@ -806,7 +814,8 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion=$InnoVersion
-DefaultDirName={autopf}\dlqq-llm-train
+DefaultDirName=D:\Soft\dlqq\dlt\{#MyAppVersion}
+UsePreviousAppDir=no
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -848,6 +857,8 @@ Filename: "{app}\THIRD-PARTY-NOTICES.txt"; Description: "查看第三方许可�
 Type: filesandordirs; Name: "{app}\.runtime\python"
 Type: filesandordirs; Name: "{app}\.runtime\java"
 Type: filesandordirs; Name: "{app}\.runtime\libs"
+Type: filesandordirs; Name: "{app}\code\__pycache__"
+Type: filesandordirs; Name: "{app}\code\web\__pycache__"
 Type: dirifempty; Name: "{app}\licenses"
 
 [Code]

@@ -239,7 +239,8 @@
                            padding:10px 10px calc(10px + env(safe-area-inset-bottom)); }
   }
   .composer textarea { width:100%; border:0; background:transparent; color:var(--fg); resize:none;
-                       outline:none; font:inherit; line-height:1.65; max-height:150px; overflow:auto; }
+                       outline:none; font:inherit; line-height:1.65; max-height:150px;
+                       min-height:68px; overflow:auto; }
   .composerbar { display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:nowrap; min-width:0; }
   .composerbar .btn-busy-action { font-size:11px; padding:3px 7px; color:#9fb8d8; }
   .composerbar .btn-busy-action[hidden] { display:none; }
@@ -774,6 +775,15 @@
   .licenses th, .licenses td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); }
   .licenses th { color:var(--muted); font-weight:600; font-size:12px; }
   .licenses a { color:#7db0ff; }
+  /* 版权页内容比一个视口长，必须让 section 自己滚动；body 本身是 overflow:hidden。 */
+  #credits { overflow-y:auto; overflow-x:hidden; min-height:0;
+             scrollbar-width:thin; scrollbar-color:#43546d transparent; }
+  #credits > * { flex:0 0 auto; }
+  #credits::-webkit-scrollbar { width:8px; }
+  #credits::-webkit-scrollbar-track { background:#0a0f16; border-radius:999px; }
+  #credits::-webkit-scrollbar-thumb { background:linear-gradient(180deg, #40536e, #5a708e);
+                                      border:2px solid #0a0f16; border-radius:999px; }
+  #credits::-webkit-scrollbar-button { display:none; width:0; height:0; }
   .scroll-text { overflow-x:auto; white-space:nowrap; max-width:100%; min-width:0; display:block; }
   .scroll-text::-webkit-scrollbar { height:5px; }
   .scroll-text::-webkit-scrollbar-thumb { background:#3a4353; border-radius:4px; }

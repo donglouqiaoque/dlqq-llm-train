@@ -57,6 +57,7 @@ if HERE not in sys.path:
 
 import ollama_client as ollama                                  # noqa: E402
 import openai_client                                            # noqa: E402
+import device_utils                                             # noqa: E402
 
 
 # ==================================================================
@@ -145,7 +146,7 @@ def load_model(path, device=None):
     C.setdefault("n_embd", int(hf.n_embd))
     C.setdefault("chat_mode", True)
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = device_utils.select_device()
     model.eval().to(device)
     return model, chars, C, device
 
@@ -394,7 +395,7 @@ class ModelPool:
                 old = self.order.pop(0)
                 print(f"[卸载] {old}（显存/内存留给 {mid}）", flush=True)
                 self.loaded.pop(old, None)
-                _free_memory()
+                _free_memory(self.device)
 
             print(f"[加载] {mid} ← {path}", flush=True)
             t0 = time.time()
@@ -414,14 +415,12 @@ class ModelPool:
         }
 
 
-def _free_memory():
+def _free_memory(device=None):
     """卸模型后把缓存还给系统，避免下一个模型 OOM"""
     import gc
     gc.collect()
     try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        device_utils.empty_cache(device or device_utils.select_device())
     except Exception:
         pass
 
@@ -1155,8 +1154,10 @@ def main():
     ap.add_argument("--ollama-url", default=None,
                     help="Ollama 根地址；默认取环境变量 OLLAMA_URL，再退回 http://127.0.0.1:11434")
     ap.add_argument("--no-ollama", action="store_true", help="关闭 Ollama 代理，只服务本地模型")
-    ap.add_argument("--device", default=None, choices=["cpu", "cuda"],
-                    help="推理设备，默认自动（有 CUDA 就用 CUDA）")
+    ap.add_argument("--device", default="auto",
+                    choices=["auto", "cpu", "cuda", "xpu", "mps", "npu",
+                             "hpu", "xla", "mtia"],
+                    help="推理设备，默认 auto（自动选择可用加速器）")
     ap.add_argument("--temperature", type=float, default=0.8, help="默认温度")
     ap.add_argument("--top-k", type=int, default=40, help="默认 top_k")
     ap.add_argument("--max-chars", type=int, default=180, help="默认单次生成多少字符")
@@ -1215,12 +1216,11 @@ def main():
         default = a.default_model or openai_model_id(first["api"], first["model"])
     a.default_model = default
 
-    if a.device is None:
-        try:
-            import torch
-            a.device = "cuda" if torch.cuda.is_available() else "cpu"
-        except Exception:
-            a.device = "cpu"
+    try:
+        a.device = device_utils.select_device(a.device)
+    except RuntimeError as e:
+        print(f"[错误] {e}")
+        sys.exit(1)
 
     ARGS = a
     EMIT_EVENTS = bool(getattr(a, "events", False))
@@ -1275,7 +1275,7 @@ def main():
             mid = openai_model_id(api, entry["model"])
             mark = "  ← 默认" if mid == default else ""
             print(f"       {mid:<40} {api.get('name', '')}{mark}")
-    print(f"[设备] {a.device} | 同时最多留 {a.max_loaded} 个模型在显存里")
+    print(f"[设备] {device_utils.describe(a.device)} | 同时最多留 {a.max_loaded} 个模型在显存里")
     if not a.no_ollama:
         names = ollama.list_models(a.ollama_url)
         if names:

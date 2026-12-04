@@ -64,7 +64,7 @@ new port, and an empty Enter exits. Ten tabs:
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
-| Credits | list frontend third-party components, versions, licenses and local license files; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
+| Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
@@ -92,18 +92,20 @@ Every Python entry point — WebUI, training, chat, bridge and signature — use
 | WebUI | no system Python required; `start.exe` runs the project runtime directly |
 | Training / chat / server | also run on the same project Python; a user Python is no longer consulted |
 | Build time | `script\compile_start\compile_start_exe.bat` builds the launcher; `script\make_runtime\make_runtime_env.ps1` rebuilds the runtime |
-| torch | 2.x; install from the WebUI Environment tab (PyPI / PyTorch CUDA channels) |
+| torch | 2.x; install from the WebUI Environment tab (PyPI / CUDA / ROCm / XPU) |
 | transformers | 5.x; installed from the Environment tab together with torch and numpy |
-| GPU | 8 GB VRAM runs the default tier; CPU works but is much slower |
+| Accelerator | NVIDIA CUDA, AMD ROCm, Apple MPS, Intel XPU, Ascend NPU, Habana HPU, XLA/TPU and MTIA (requires the matching torch backend); CPU fallback when none is available |
 
 ### First-time training dependencies
 
 1. Double-click `.runtime\start.exe`;
 2. Open the **Environment** tab;
-3. Press **Detect environment** next to Project Python: it detects the chip type and the CUDA version
-   reported by `nvidia-smi`, and fills the currently installed Torch / Numpy / transformers versions.
-   If torch is already installed, the CUDA field follows the installed `+cuXXX` build (for example
-   `2.11.0+cu128` fills 12.8); the actual CUDA policy is used only when torch is not installed;
+3. Press **Detect environment** next to Project Python: it detects the chip type and the
+   accelerator exposed by the installed torch (NVIDIA CUDA, AMD ROCm, Apple MPS, Intel XPU,
+   Ascend NPU, Habana HPU, XLA/TPU, MTIA), and fills the currently installed
+   Torch / Numpy / transformers versions. If torch is already installed, the CUDA field follows
+   the installed `+cuXXX` build (for example `2.11.0+cu128` fills 12.8) and the ROCm field follows
+   `+rocmX.Y`; the actual detection policy is used only when torch is not installed;
 4. Fill the install form row by row:
    - **PyTorch**: choose the chip type; enter the numeric CUDA version
      (e.g. CUDA `12.6`); the Torch library version may be empty (= latest) or pinned;
@@ -126,7 +128,9 @@ The CUDA PyTorch package is large; pip’s native progress bar is rendered direc
 page’s terminal log, with an installing indicator and a Stop install button. The log uses xterm’s own
 scroll viewport, so dragging works in both directions.
 The install log is also written to `.cache\train-logs\env\install-*.log`; a browser refresh restores it
-even after the SSE connection was lost. `2.14.1` is only an example.
+even after the SSE connection was lost. Live installs keep pip’s native progress bar, while historical
+backfill strips intermediate progress frames and ANSI so replaying in a narrow window leaves no fragments.
+`2.14.1` is only an example.
 
 Ollama is no longer detected on the Environment tab; it is an OpenAI-compatible API config on the
 **API** tab. The WebUI detects it at startup together with Python / MCP / other APIs, then does not
@@ -177,10 +181,12 @@ script\make_release\make_release_env.ps1
 The script reads `project_name` / `version` from `code\config\version.json`, builds
 `.runtime\start.exe`, then creates `.release\<project_name>-<version>\`:
 
-- `bin\`: launcher, `code`, `web`, `properties`, `.runtime` (minimal Python / Java / MCP jar) and
-  licenses; README files are intentionally not included;
+- `bin\`: launcher, `code`, `web`, `properties`, `.runtime` (minimal Python / Java / MCP jar),
+  `model\chat_demo`, `res\chat_demo` and licenses; README files are intentionally not included;
 - `zip\`: `*-win-x86_64-bin.tar.xz` (falls back to zip when `tar.exe` is unavailable);
-- `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH).
+- `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH). The default
+  install directory is `D:\Soft\dlqq\dlt\<version>`; uninstall also removes the runtime-generated
+  `code\__pycache__` and `code\web\__pycache__` directories.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
 no separate `COPYRIGHT` file. Third-party copyrights and licenses are in
@@ -737,13 +743,27 @@ The training log and the **Environment** tab report the runtime environment:
 [显存] 总 8.0 GB，已用 1.1 GB（可用 6.9 GB）
 ```
 
-The three modes:
+The device is selected by `code\device_utils.py` in this order:
+
+```text
+cuda (NVIDIA CUDA or AMD ROCm)
+  → xpu (Intel)
+  → mps (Apple)
+  → npu (Ascend)
+  → hpu (Habana)
+  → xla (TPU)
+  → mtia
+  → cpu
+```
+
+CUDA and XPU use bf16 autocast; MPS, NPU, HPU, XLA and MTIA currently run in fp32 to avoid
+backend-specific autocast differences. Without an accelerator, training falls back to CPU.
 
 | Mode | Trigger | Notes |
 |---|---|---|
-| **GPU · bf16 mixed precision** | CUDA device present | Forward/backward in bf16; less VRAM, faster tensor cores |
-| **GPU · fp32** | CUDA present but AMP off | More precise, more VRAM |
-| **CPU · fp32** | No usable CUDA device | Also reports **RAM** usage; bf16 on CPU is slower, so it is off |
+| **GPU · bf16 mixed precision** | CUDA or XPU device | Forward/backward in bf16; less VRAM, faster tensor cores |
+| **GPU · fp32** | MPS / NPU / HPU / XLA / MTIA, or AMP off | Runs in fp32; performance varies by backend |
+| **CPU · fp32** | No usable accelerator | Also reports **RAM** usage; bf16 on CPU is slower, so it is off |
 
 When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smaller tier.
 

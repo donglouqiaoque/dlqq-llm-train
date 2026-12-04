@@ -58,7 +58,8 @@ def ensure_pip():
 def main():
     ap = argparse.ArgumentParser(description="安装训练和对话依赖")
     ap.add_argument("--torch-index", default="auto",
-                    help="auto / cpu / cu126 / cu128 / cu130 / xpu，或自定义 PyTorch wheel 索引 URL")
+                    help="auto / cpu / cu126 / cu128 / cu130 / rocm6.2 / xpu，"
+                         "或自定义 PyTorch wheel 索引 URL；Apple MPS 留空走默认 PyPI")
     ap.add_argument("--torch-version", default="",
                     help="torch 版本，例如 2.14.1；留空 = 当前源最新版")
     ap.add_argument("--numpy-version", default="",
@@ -101,6 +102,9 @@ def main():
         index = TORCH_INDEX[index]
     elif re.fullmatch(r"cu\d+", index):
         # 任意 CUDA 版本都按 PyTorch 官方 wheel 目录拼 URL；例如 cu134。
+        index = f"https://download.pytorch.org/whl/{index}"
+    elif re.fullmatch(r"rocm[0-9.]+", index):
+        # AMD ROCm wheel 源，例如 rocm6.2。
         index = f"https://download.pytorch.org/whl/{index}"
 
     if index and index != "auto":

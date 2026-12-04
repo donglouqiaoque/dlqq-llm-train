@@ -174,6 +174,7 @@ code/                   all Python
   openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
   common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
+  device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
@@ -238,21 +239,28 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   input takes a numeric version (CUDA 12.6 / ROCm 6.2), and the Torch library version is separate.
   `cu126` and similar tags are internal mappings only. Detect environment handles the chip type/CUDA
   version and reads installed versions into the form. If torch is installed, the CUDA field follows
-  the installed `+cuXXX` build (12.8 stays 12.8 even when the driver reports a newer CUDA). Only when
-  torch is not installed does it prefer the actual CUDA version reported in the `nvidia-smi` header
-  (for example 12.8 / 13.4), building the matching `cu128` / `cu134` channel from the actual
-  major/minor version instead of only mapping two fixed versions. Below 12.6 the Environment page
-  shows “未安装-未找到可用的PyTorch版本” and disables installation; 12.6–13.4 uses the actual
-  `cuNNN`; above 13.4 is clamped to the highest supported `cu134`. `make_release` limits the release
+  the installed `+cuXXX` build (12.8 stays 12.8 even when the driver reports a newer CUDA), and the
+  ROCm field follows `+rocmX.Y`. Only when torch is not installed does it prefer the actual version
+  reported by `nvidia-smi` (for example 12.8 / 13.4), building the matching `cu128` / `cu134` channel
+  from the actual major/minor version instead of only mapping two fixed versions. NVIDIA uses
+  `nvidia-smi`; AMD uses ROCm/torch HIP information; Apple uses macOS/MPS information; Intel XPU/NPU
+  uses the system video controller / PnP list; NPU/HPU/XLA/MTIA are detected from the installed torch
+  backend. Below 12.6 the Environment page shows “未安装-未找到可用的PyTorch版本” and disables
+  installation; 12.6–13.4 uses the actual `cuNNN`; above 13.4 is clamped to the highest supported
+  `cu134`. Training / chat / HTTP server select the device through `device_utils.select_device()`:
+  CUDA/ROCm → XPU → MPS → NPU → HPU → XLA → MTIA → CPU; CUDA/XPU use bf16 autocast, other backends
+  use fp32. `make_release` limits the release
   Python to the interpreter, pip/ensurepip and the MCP BLE backend; every other site-packages entry
   (including torch / numpy / transformers and all transitive dependencies) is removed and the
   whitelisted packages are import-checked. Training deps stay only in the local `.runtime\python`.
   README / AGENTS files are not copied into the release; only LICENSE and THIRD-PARTY-NOTICES.txt
-  are. The project copyright notice is at the top of LICENSE; there is no separate COPYRIGHT file.
+  are, together with the trained `model\chat_demo` and its `res\chat_demo` corpus. The project
+  copyright notice is at the top of LICENSE; there is no separate COPYRIGHT file.
   Installation skips already-installed libraries with the same version. The install log is written to
   `.cache\train-logs\env\install-*.log` and restored with `GET /api/env/log` after an SSE disconnect or
   browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
-  directly, without a custom progress bar or heartbeat log. Logs are split per page:
+  while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
+  narrow window does not leave fragments.
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI detects Python and API models
   once at startup. The Train and Environment xterms use a fixed viewport and scroll through xterm's
   own `.xterm-viewport`; the outer `.xterm-log` no longer adds a second scroll layer, avoiding
@@ -280,7 +288,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA and `system.torch_recommend` GPU/driver recommendation) |
-| GET | `/api/env/log` | return the raw tail of the latest install log under `train-logs\env\` (preserving `\r` / ANSI) plus `running`, used to restore the Environment install log after a browser refresh |
+| GET | `/api/env/log` | return the readable tail of the latest install log under `train-logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
 | GET | `/api/configs` | config list with parsed key/values |
@@ -319,7 +327,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/server/status` | bridge state and port |
 | GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
 | POST | `/api/config/save` | line-level value update (keeps comments/order), backs up first |
-| POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / a wheel index URL; raw output via `env-raw` |
+| POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
 | POST | `/api/train/start` `train/stop` | start / stop the training child |
 | POST | `/api/chat` | chat, returns SSE: `context` / `meta` / `reasoning` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals |

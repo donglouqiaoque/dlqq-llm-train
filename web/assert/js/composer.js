@@ -105,8 +105,10 @@ function composerAutoGrow(kind) {
   const input = composerInput(kind);
   if (!input) return;
   if (COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind === kind) return;
+  // 空闲时至少留 3 行，避免空输入框缩成一条细线；内容多了再自动长高。
+  const minHeight = 68;
   input.style.height = 'auto';
-  input.style.height = Math.min(input.scrollHeight, 150) + 'px';
+  input.style.height = Math.min(Math.max(input.scrollHeight, minHeight), 150) + 'px';
 }
 
 function syncComposerFullscreenButton(kind) {

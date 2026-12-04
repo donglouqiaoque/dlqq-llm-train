@@ -33,6 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import common                                                   # noqa: E402
+import device_utils                                             # noqa: E402
 
 ROOT = common.find_root()
 DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
@@ -95,7 +96,7 @@ class ChatSession:
         self.path = os.path.abspath(path or DEFAULT_MODEL)
         if not os.path.isdir(self.path):
             raise FileNotFoundError(f"找不到模型目录：{self.path}")
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device or device_utils.select_device()
         chars_path = os.path.join(self.path, "chars.json")
         try:
             with open(chars_path, encoding="utf-8") as f:

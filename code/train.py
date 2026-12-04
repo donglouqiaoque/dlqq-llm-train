@@ -98,6 +98,7 @@ CONFIG = dict(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common                                                  # noqa: E402
 from model import GPT, CHARS_FILE, META_FILE, has_weights, write_json, read_json  # noqa: E402
+import device_utils                                            # noqa: E402
 
 ROOT = common.find_root()
 
@@ -624,9 +625,10 @@ if CONFIG["block_size"] > _safe_T:
 
 torch.manual_seed(CONFIG["seed"])
 np.random.seed(CONFIG["seed"])
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-print(f"[设备] {DEVICE}" + (f" — {torch.cuda.get_device_name(0)}" if DEVICE == "cuda" else ""))
-USE_AMP = DEVICE == "cuda"          # GPU 上用 bf16 混合精度；CPU 上用会很慢（见之前的实测）
+DEVICE = device_utils.select_device()
+DEVICE_TYPE = device_utils.device_type(DEVICE)
+print(f"[设备] {device_utils.describe(DEVICE)}")
+USE_AMP = device_utils.supports_amp(DEVICE)   # CUDA / XPU 用 bf16；其它后端走 fp32
 
 def get_batch(split):
     """从内存映射里随机取一批片段 —— 一次只读几 KB，语料多大都一样快"""
@@ -696,7 +698,7 @@ def estimate_loss():
     for split in ("train", "val"):
         losses = torch.zeros(CONFIG["eval_iters"])  # 存每一批的 loss
         for i in range(CONFIG["eval_iters"]):
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=USE_AMP):
+            with device_utils.autocast(DEVICE, enabled=USE_AMP):
                 _, loss = model(*get_batch(split))  # 前向算 loss
             losses[i] = loss.item()               # 取值存起来
         out[split] = losses.mean().item()         # 这一轮的平均 loss
@@ -730,8 +732,7 @@ def _rng_state():
         "numpy": np.random.get_state(),
         "torch": torch.get_rng_state(),
     }
-    if torch.cuda.is_available():
-        state["cuda"] = torch.cuda.get_rng_state_all()
+    state.update(device_utils.get_rng_state())
     return state
 
 
@@ -743,8 +744,8 @@ def _restore_rng(path):
         random.setstate(state["python"])
         np.random.set_state(state["numpy"])
         torch.set_rng_state(state["torch"])
-        if torch.cuda.is_available() and "cuda" in state:
-            torch.cuda.set_rng_state_all(state["cuda"])
+        if "cuda" in state or "xpu" in state:
+            device_utils.set_rng_state(state)
         print("[续训] 已恢复随机数状态")
     except (KeyError, TypeError) as e:
         print(f"[续训] 随机数状态不完整，已跳过：{e}")
@@ -914,7 +915,7 @@ for it in range(start_it, CONFIG["max_iters"] + 1):
     opt.zero_grad(set_to_none=True)               # 清空上一步的梯度（省内存）
     for _ in range(accum):                        # 梯度累积：跑 accum 个微批
         xb, yb = get_batch("train")               # 取一批训练数据
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=USE_AMP):
+        with device_utils.autocast(DEVICE, enabled=USE_AMP):
             _, loss = model(xb, yb)               # 前向算 loss
         (loss / accum).backward()                 # 累积：每个微批的梯度只贡献 1/accum
     torch.nn.utils.clip_grad_norm_(model.parameters(), CONFIG["grad_clip"])  # 防梯度爆炸

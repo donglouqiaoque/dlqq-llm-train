@@ -301,6 +301,7 @@ class Handler(BaseHTTPRequestHandler):
             missing = [n for n in ("torch", "numpy", "transformers")
                        if not (info or {}).get(n)]
             gpu = detect_nvidia()
+            chip = detect_system_chip(gpu)
             recommend = recommend_torch(gpu, info)
             return self._json({
                 "ok": bool(info and info.get("ok") and not missing),
@@ -311,7 +312,9 @@ class Handler(BaseHTTPRequestHandler):
                 "missing": missing,
                 "installing": installing,
                 "webui_python": sys.executable,
-                "system": {"gpu": gpu, "torch_recommend": recommend},
+                "system": {"gpu": gpu, "chip": chip,
+                           "devices": (info or {}).get("devices") or [],
+                           "torch_recommend": recommend},
             })
         elif path == "/api/env/log":
             c = STATE.get("env_install")
@@ -636,13 +639,17 @@ class Handler(BaseHTTPRequestHandler):
         py, source = common.resolve_python(ROOT)
         if not py:
             return self._err(400, source)
-        index = (body.get("torch_index") or "auto").strip()
+        raw_index = body.get("torch_index")
+        index = "auto" if raw_index is None else str(raw_index).strip()
         torch_type = (body.get("torch_type") or "").strip().lower()
+        category = (body.get("torch_category") or "").strip().lower()
         spec = (body.get("torch_version") or "").strip()
         torch_version = spec
         suffix = ""
         if spec:
-            m = re.fullmatch(r"([0-9][0-9A-Za-z.!_-]*)(?:\+(cpu|cu\d+|xpu))?", spec)
+            m = re.fullmatch(
+                r"([0-9][0-9A-Za-z.!_-]*)(?:\+(cpu|cu\d+|xpu|rocm[0-9.]+))?",
+                spec)
             if not m:
                 return self._err(400, "torch_version 不合法，示例：2.14.1 或 2.14.1+cu126")
             torch_version = m.group(1)
@@ -655,11 +662,13 @@ class Handler(BaseHTTPRequestHandler):
             index = recommend_torch(detect_nvidia())["index"]
         if not (index in ("auto", "cpu", "xpu")
                 or re.fullmatch(r"cu\d+", index or "")
+                or re.fullmatch(r"rocm[0-9.]+", index or "")
+                or (category == "apple" and not index)
                 or index.startswith(("https://", "http://"))):
             return self._err(400, "torch_index 不合法")
         if index == "auto":
             index = recommend_torch(detect_nvidia())["index"]
-        if not index:
+        if not index and category != "apple":
             return self._err(400, "未找到可用的 PyTorch 版本")
         numpy_version = (body.get("numpy_version") or "").strip()
         transformers_version = (body.get("transformers_version") or "").strip()
@@ -672,7 +681,7 @@ class Handler(BaseHTTPRequestHandler):
         info = known["info"] if known else probe_python(py, use_cache=True)
         installed_torch = (info.get("torch_version") or "").strip()
         installed_base = installed_torch.split("+", 1)[0]
-        m = re.search(r"\+(cpu|cu\d+|xpu)", installed_torch)
+        m = re.search(r"\+(cpu|cu\d+|xpu|rocm[0-9.]+)", installed_torch)
         installed_channel = m.group(1) if m else ""
         torch_match = (index == installed_channel) if installed_channel else (index == "cpu")
         skip_torch = bool(info.get("torch")) and (

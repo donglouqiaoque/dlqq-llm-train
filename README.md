@@ -62,7 +62,7 @@
 | 配置 | 在表单里改 `properties\*.properties`，保存时保留注释与键顺序 |
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
-| 版权鸣谢 | 列出前端第三方组件、版本、许可证和本地许可证文件；并鸣谢设计参考 DSH 及附 MIT 许可证 |
+| 版权鸣谢 | 列出全部随包第三方组件（前端库、Python 运行时/依赖、Java 运行时/依赖库、构建工具）及用户自行安装的训练依赖，附版本、许可证和本地许可证路径；并鸣谢设计参考 DSH 及附 MIT 许可证 |
 
 > **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
@@ -88,15 +88,15 @@ Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页
 | WebUI | 不需要系统 Python；`start.exe` 直接用项目运行时启动 |
 | 训练 / 对话 / 服务 | 也使用同一个项目 Python，不再读取用户自己的 Python |
 | 构建期 | 运行 `script\compile_start\compile_start_exe.bat` 编译入口；重建运行时用 `script\make_runtime\make_runtime_env.ps1` |
-| torch | 2.x；在 WebUI「环境」页安装，可选 PyPI / CUDA 12.6 / CUDA 12.8 |
+| torch | 2.x；在 WebUI「环境」页安装，可选 PyPI / CUDA / ROCm / XPU |
 | transformers | 5.x；在 WebUI「环境」页和 torch、numpy 一起安装 |
-| 显卡 | 8 GB 显存即可跑默认档位；没有显卡时使用 CPU（会慢很多） |
+| 加速器 | NVIDIA CUDA、AMD ROCm、Apple MPS、Intel XPU、Ascend NPU、Habana HPU、XLA/TPU、MTIA（需要对应 torch 后端）；没有可用加速器时回退 CPU |
 
 ### 第一次安装训练依赖
 
 1. 双击 `.runtime\start.exe` 打开 WebUI；
 2. 切到「环境」页；
-3. 点项目 Python 旁边的【检测环境】：检测芯片类型和 nvidia-smi 报告的 CUDA 版本，读取当前已安装的 Torch / Numpy / transformers 版本；如果 torch 已安装，CUDA 输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8）；未安装时才按实际 CUDA 版本处理；
+3. 点项目 Python 旁边的【检测环境】：检测芯片类型和已安装 torch 暴露的加速器（NVIDIA CUDA、AMD ROCm、Apple MPS、Intel XPU、Ascend NPU、Habana HPU、XLA/TPU、MTIA），读取当前已安装的 Torch / Numpy / transformers 版本；如果 torch 已安装，CUDA 输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），ROCm 填入安装包自带的 `+rocmX.Y`；未安装时才按实际驱动/系统检测处理；
 4. 安装表单按行填写：
    - **PyTorch**：芯片类型下拉框选硬件后端；驱动版本输入框填数字版本（如 CUDA `12.6`）；
      Torch 库版本可留空 = 最新，也可以手动指定；
@@ -105,13 +105,13 @@ Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页
 5. 点【安装 / 更新训练依赖】，等待 pip 日志结束；已安装且版本相同的库会自动跳过；
 6. 再点一次【检测环境】，确认芯片类型/驱动版本和已安装版本。
 
-检测环境只负责芯片类型/CUDA 版本和读取当前已安装版本；已安装 torch 时 CUDA 输入框填入安装包自带的 `+cuXXX` 版本（安装 12.8 就填 12.8），不再被驱动 CUDA 覆盖；只有未安装 PyTorch 时才按实际 CUDA 规则处理：
+检测环境只负责芯片类型/加速器版本和读取当前已安装版本；NVIDIA 使用 `nvidia-smi`，AMD 优先使用 ROCm/torch 信息，Apple 使用 macOS/MPS 信息，Intel XPU/NPU 使用系统视频控制器/PnP，其它后端以已安装 torch 的后端探测为准。已安装 torch 时 CUDA 输入框填入安装包自带的 `+cuXXX` 版本（安装 12.8 就填 12.8），不再被驱动 CUDA 覆盖；ROCm 填入 `+rocmX.Y`；只有未安装 PyTorch 时才按实际检测规则处理：
 `nvidia-smi` 报告的 CUDA 低于 12.6 时显示“未安装-未找到可用的PyTorch版本”并禁止安装；
 12.6～13.4 之间按实际版本填入对应通道（如 12.8 → `cu128`、13.2 → `cu132`）；
 高于 13.4 时按最高支持的 `cu134` 填入。不会只映射两个固定版本。版本输入框默认留空即安装最新版，也可以手动指定。`2.14.1` 只是示例。
 PyTorch / Numpy / transformers 三个训练主库不会随发行包分发：`make_release` 会从发行包 Python 中排除它们及其发行信息，并在打包后校验这些目录不存在。
 PyTorch 的 CUDA 包很大，下载时 pip 的原生进度条会直接显示在环境页下方的终端日志里；按钮旁同时显示“安装中…”，需要中断时点【停止安装】。日志区使用 xterm 自己的滚动视口，上下拖动都有效。
-安装日志同时落盘到 `.cache\train-logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失。
+安装日志同时落盘到 `.cache\train-logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失；实时安装保留 pip 原生进度条，历史回填会清理进度中间帧和 ANSI，避免窄窗口重放留下残影。
 
 Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配置放在「API」页；WebUI 启动时
 和 Python / MCP / 其他 API 一起检测，之后训练、对话、服务启动前不会重复自动检测。
@@ -150,10 +150,12 @@ script\make_release\make_release_env.ps1
 脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\start.exe`，
 再生成 `.release\<project_name>-<version>\`：
 
-- `bin\`：启动器、`code`、`web`、`properties`、`.runtime`（精简 Python / Java / MCP jar）和许可证；
-  不包含 README（仓库文档不随安装包分发）；
+- `bin\`：启动器、`code`、`web`、`properties`、`.runtime`（精简 Python / Java / MCP jar）、
+  `model\chat_demo`、`res\chat_demo` 和许可证；不包含 README（仓库文档不随安装包分发）；
 - `zip\`：`*-win-x86_64-bin.tar.xz`（没有 `tar.exe` 时回退 zip）；
-- `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定）。
+- `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定），默认安装到
+  `D:\Soft\dlqq\dlt\<版本号>`；卸载时会额外清理运行时生成的
+  `code\__pycache__` / `code\web\__pycache__`。
 
 项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
@@ -643,13 +645,27 @@ chat_max_new=200
 [显存] 总 8.0 GB，已用 1.1 GB（可用 6.9 GB）
 ```
 
-三种模式的含义：
+设备选择由 `code\device_utils.py` 统一完成，顺序为：
+
+```text
+cuda（NVIDIA CUDA 或 AMD ROCm）
+  → xpu（Intel）
+  → mps（Apple）
+  → npu（Ascend）
+  → hpu（Habana）
+  → xla（TPU）
+  → mtia
+  → cpu
+```
+
+CUDA 和 XPU 支持 bf16 autocast；MPS、NPU、HPU、XLA、MTIA 目前统一走 fp32，避免不同后端
+autocast 行为差异导致训练结果不一致。没有可用加速器时自动回退 CPU。
 
 | 模式 | 触发条件 | 说明 |
 |---|---|---|
-| **GPU · 混合精度 bf16** | 有 CUDA 设备 | 前向与反向走 bf16，显存占用更低、张量核更快 |
-| **GPU · 单精度 fp32** | 有 CUDA 设备但关掉 AMP | 精度更高，显存占用更大 |
-| **CPU · 单精度 fp32** | 没有可用的 CUDA 设备 | 会额外报**内存**总量与占用；CPU 上开 bf16 反而更慢，所以不启用 |
+| **GPU · 混合精度 bf16** | CUDA 或 XPU 设备 | 前向与反向走 bf16，显存占用更低、张量核更快 |
+| **GPU · 单精度 fp32** | MPS / NPU / HPU / XLA / MTIA，或关闭 AMP | 走 fp32；不同后端的性能差异较大 |
+| **CPU · 单精度 fp32** | 没有可用加速器 | 会额外报**内存**总量与占用；CPU 上开 bf16 反而更慢，所以不启用 |
 
 显存不够时的处理顺序：调小 `batch_size` → 调小 `block_size` → 换更低的档位。
 

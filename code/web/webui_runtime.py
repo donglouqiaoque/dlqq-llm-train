@@ -5,6 +5,7 @@ import concurrent.futures
 import ctypes
 import json
 import os
+import platform
 import queue
 import re
 import socket
@@ -21,6 +22,10 @@ import common
 import mcp_client
 
 from webui_state import *  # noqa: F401,F403
+
+_VIDEO_NAMES_CACHE = None
+_PNP_NAMES_CACHE = None
+
 
 def _log_paths(log_dir):
     """返回某个页面日志目录下的 .log 文件，按修改时间排序。"""
@@ -110,8 +115,45 @@ def tail_train_raw(max_bytes=200000):
     return data.decode("utf-8", "replace")
 
 
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+_PROGRESS_BAR_RE = re.compile(
+    r"^\s*[-=─━╺╸║ ]+\s*\d+(?:\.\d+)?/\d+(?:\.\d+)?\s+(?:\[[^\]]+\])?")
+
+
+def clean_env_log(text):
+    """把历史日志里的 \\r 刷新还原成每条逻辑日志的最终可见行。
+
+    日志文件确实保留了 pip 的 \\r；但历史上如果直接重放所有中间帧，窄窗口换行后
+    会形成大片残影。这里按 \\r 取每一行最后一次刷新的内容，进度条会保留最终状态，
+    不会被删掉；warning 与进度条粘在同一帧时拆成独立两行，方便阅读。
+    """
+    text = (text or "").replace("\r\n", "\n")
+    out = []
+    for record in text.split("\n"):
+        frames = [f for f in record.split("\r") if f.strip()]
+        if not frames:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        raw = _ANSI_RE.sub("", frames[-1]).rstrip()
+        if not raw:
+            continue
+        # 进度条和 warning 共行时拆开：保留进度条的最终状态，同时保留 warning。
+        if _PROGRESS_BAR_RE.match(raw):
+            m = re.search(r"\b(?:WARNING|ERROR|note):", raw)
+            if m and m.start() > 0:
+                bar = raw[:m.start()].rstrip()
+                if bar:
+                    out.append(bar)
+                raw = raw[m.start():]
+        out.append(raw)
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out)
+
+
 def tail_env_log_raw(max_bytes=200000):
-    """取最新一份依赖安装日志的原始尾部，给环境页 xterm 回填。"""
+    """取最新一份依赖安装日志的可读尾部，给环境页 xterm 回填。"""
     paths = _log_paths(ENV_LOG_DIR)
     if not paths:
         return ""
@@ -123,7 +165,10 @@ def tail_env_log_raw(max_bytes=200000):
             data = f.read()
     except OSError:
         return ""
-    return data.decode("utf-8", "replace")
+    text = data.decode("utf-8", "replace")
+    if size > max_bytes:
+        text = text.split("\n", 1)[-1]
+    return clean_env_log(text)
 
 
 JOB_HANDLE = None
@@ -455,6 +500,138 @@ def _cuda_num(cuda):
     return int(m.group(1)) * 100 + int(m.group(2) or 0)
 
 
+def _run_short(exe, args, timeout=8):
+    """运行一个只读探测命令，返回 stdout；失败返回空字符串。"""
+    try:
+        r = subprocess.run(
+            [exe] + list(args), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _windows_video_names():
+    """读取 Windows 显卡名称，用于识别 NVIDIA/AMD/Intel；失败返回空列表。"""
+    global _VIDEO_NAMES_CACHE
+    if _VIDEO_NAMES_CACHE is not None:
+        return _VIDEO_NAMES_CACHE
+    if os.name != "nt":
+        _VIDEO_NAMES_CACHE = []
+        return _VIDEO_NAMES_CACHE
+    text = _run_short(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command",
+         "Get-CimInstance Win32_VideoController | ForEach-Object Name"],
+        10,
+    )
+    names = [line.strip() for line in text.splitlines() if line.strip()]
+    _VIDEO_NAMES_CACHE = [n for n in names
+                          if "Microsoft" not in n and "Basic Display" not in n]
+    return _VIDEO_NAMES_CACHE
+
+
+def _windows_pnp_names():
+    """读取 Windows 计算加速器名称，用于识别独立 NPU（如 Intel AI Boost）。"""
+    global _PNP_NAMES_CACHE
+    if _PNP_NAMES_CACHE is not None:
+        return _PNP_NAMES_CACHE
+    if os.name != "nt":
+        _PNP_NAMES_CACHE = []
+        return _PNP_NAMES_CACHE
+    text = _run_short(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command",
+         "Get-CimInstance Win32_PnPEntity | Where-Object { "
+         "$_.Name -match 'NPU|Neural|AI Boost' } | ForEach-Object Name"],
+        10,
+    )
+    _PNP_NAMES_CACHE = [line.strip() for line in text.splitlines()
+                        if line.strip()]
+    return _PNP_NAMES_CACHE
+
+
+def _linux_video_names():
+    """Linux 下用 lspci 读取显卡名称；没有 lspci 时返回空列表。"""
+    if os.name == "nt":
+        return []
+    text = _run_short("lspci", [])
+    names = []
+    for line in text.splitlines():
+        if re.search(r"VGA compatible controller|3D controller|Display controller",
+                     line, re.I):
+            names.append(line.strip())
+    return names
+
+
+def _rocm_version():
+    """读取 AMD ROCm 版本；Windows 通常没有 rocm-smi。"""
+    for exe, args in (("hipconfig", ["--version"]),
+                      ("rocm-smi", ["--version"])):
+        text = _run_short(exe, args)
+        if text:
+            m = re.search(r"(?:HIP|ROCm)[^0-9]*([0-9]+\.[0-9]+)", text, re.I)
+            if m:
+                return m.group(1)
+    return ""
+
+
+def detect_amd():
+    """识别 AMD GPU；ROCm 版本有则返回，不要求已安装 torch。"""
+    names = _windows_video_names()
+    amd_names = [n for n in names
+                 if re.search(r"\bAMD\b|Radeon", n, re.I)]
+    rocm = _rocm_version()
+    if not amd_names and os.name != "nt":
+        # Linux 没有 Win32_VideoController；有 ROCm 时优先认 rocm-smi。
+        out = _run_short("rocm-smi", ["--showproductname"])
+        for line in out.splitlines():
+            if re.search(r"Radeon|\bAMD\b|GPU", line, re.I):
+                amd_names.append(line.strip())
+                break
+        if not amd_names and rocm:
+            amd_names.append("AMD ROCm GPU")
+    if not amd_names:
+        return {"amd": False, "name": "", "rocm": "", "error": ""}
+    return {"amd": True, "name": amd_names[0], "rocm": rocm, "error": ""}
+
+
+def detect_system_chip(gpu=None):
+    """返回不依赖 torch 的芯片推断，用于装 torch 之前的自动检测。
+
+    优先级：NVIDIA > AMD > Apple > Intel > CPU。NPU/HPU/XLA/MTIA 没有
+    通用系统命令，只有装了对应 torch 后端时才会在 probe_python 里出现。
+    """
+    gpu = gpu if isinstance(gpu, dict) else detect_nvidia()
+    if gpu.get("nvidia"):
+        return {"type": "nvidia", "backend": "nvidia",
+                "name": gpu.get("name") or "NVIDIA GPU",
+                "version": gpu.get("cuda") or "",
+                "driver": gpu.get("driver") or ""}
+    amd = detect_amd()
+    if amd.get("amd"):
+        return {"type": "amd", "backend": "amd",
+                "name": amd.get("name") or "AMD GPU",
+                "version": amd.get("rocm") or "",
+                "driver": ""}
+    if platform.system() == "Darwin":
+        return {"type": "apple", "backend": "apple",
+                "name": "Apple GPU (MPS)", "version": "", "driver": ""}
+    names = _windows_video_names() or _linux_video_names()
+    intel = [n for n in names if re.search(r"\bIntel\b|Intel Corporation", n, re.I)]
+    if intel:
+        return {"type": "xpu", "backend": "intel",
+                "name": intel[0], "version": "", "driver": ""}
+    npu = _windows_pnp_names()
+    if npu:
+        return {"type": "npu", "backend": "npu",
+                "name": npu[0], "version": "", "driver": ""}
+    return {"type": "cpu", "backend": "cpu", "name": "CPU",
+            "version": "", "driver": ""}
+
+
 def _cuda_index(cuda):
     """把 12.8 / 13.4 这样的 CUDA 版本转成 cu128 / cu134。"""
     m = re.match(r"(\d+)(?:\.(\d+))?", (cuda or "").strip())
@@ -479,6 +656,24 @@ def recommend_torch(gpu, info=None):
                 "install": (f"{base_version}+{index}" if index else ""),
                 "reason": reason,
                 "unsupported": unsupported}
+
+    # 已安装 torch 的其它后端优先按实际设备处理，不能全部落到 CUDA 分支。
+    devices = info.get("devices") if isinstance(info.get("devices"), list) else []
+    first = next((d for d in devices if (d or {}).get("type") != "cpu"), None)
+    if first:
+        dev_type = str(first.get("type") or "").lower()
+        backend = str(first.get("backend") or "").lower()
+        dev_name = first.get("name") or dev_type.upper()
+        if dev_type == "cuda" and backend == "amd":
+            ver = str(first.get("version") or "").strip()
+            rocm = ("rocm" + ver) if ver else (installed_tag or "rocm")
+            return rec(rocm, f"已安装 torch，检测到 AMD ROCm 设备：{dev_name}")
+        if dev_type == "xpu":
+            return rec("xpu", f"已安装 torch，检测到 Intel XPU：{dev_name}")
+        if dev_type == "mps":
+            return rec("", f"已安装 torch，检测到 Apple MPS：{dev_name}")
+        if dev_type in ("npu", "hpu", "xla", "mtia"):
+            return rec(dev_type, f"已安装 torch，检测到 {dev_type.upper()}：{dev_name}")
 
     if not gpu.get("nvidia") and not info.get("cuda"):
         return rec("cpu", "未检测到 NVIDIA CUDA 显卡，推荐 CPU 版 torch")
@@ -706,22 +901,49 @@ def probe_python(py, use_cache=True):
     info["ok"] = True
     if info.get("torch"):
         try:
+            code_dir = os.path.join(ROOT, "code")
+            probe_code = (
+                "import json,sys\n"
+                f"sys.path.insert(0, {code_dir!r})\n"
+                "import torch\n"
+                "import device_utils\n"
+                "devices = device_utils.detect_devices()\n"
+                "first = next((d for d in devices if d['type'] != 'cpu'), "
+                "devices[-1])\n"
+                "print(json.dumps({'torch_version': torch.__version__, "
+                "'devices': devices, 'device': first['type'], "
+                "'device_name': first['name'], "
+                "'backend': first.get('backend', '')}))"
+            )
             r2 = subprocess.run(
-                [py, "-s", "-P", "-c", "import torch;print(torch.__version__);"
-                           "print(int(torch.cuda.is_available()));"
-                           "print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"],
+                [py, "-s", "-P", "-c", probe_code],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=120, env=env)
             lines2 = (r2.stdout or "").strip().splitlines()
-            info["torch_version"] = lines2[0] if lines2 else ""
-            info["cuda"] = bool(int(lines2[1])) if len(lines2) > 1 else False
-            info["gpu"] = lines2[2] if len(lines2) > 2 else ""
-        except (OSError, ValueError, subprocess.TimeoutExpired):
+            if not lines2:
+                raise ValueError((r2.stderr or "设备探测没有输出").strip()[-300:])
+            dev_info = json.loads(lines2[-1])
+            info["torch_version"] = dev_info.get("torch_version") or ""
+            info["devices"] = dev_info.get("devices") or []
+            info["device"] = dev_info.get("device") or "cpu"
+            info["device_name"] = dev_info.get("device_name") or ""
+            info["backend"] = dev_info.get("backend") or ""
+            info["cuda"] = any(d.get("type") == "cuda"
+                              for d in info["devices"])
+            info["gpu"] = next((d.get("name") or "" for d in info["devices"]
+                                if d.get("type") == "cuda"), "")
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
             info["torch_version"] = ""
             info["cuda"], info["gpu"] = False, ""
+            info["devices"] = [{"type": "cpu", "backend": "cpu",
+                                "name": "CPU", "version": ""}]
+            info["device"], info["device_name"], info["backend"] = "cpu", "CPU", "cpu"
     else:
         info["torch_version"] = ""
         info["cuda"], info["gpu"] = False, ""
+        info["devices"] = [{"type": "cpu", "backend": "cpu",
+                            "name": "CPU", "version": ""}]
+        info["device"], info["device_name"], info["backend"] = "cpu", "CPU", "cpu"
     info["numpy_version"] = ""
     info["transformers_version"] = ""
     try:

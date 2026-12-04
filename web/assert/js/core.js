@@ -316,6 +316,8 @@ function activateTab(tab, options) {
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {
     const kind = b.dataset.tab;
     requestAnimationFrame(() => {
+      // 页签初始隐藏时 textarea 的 scrollHeight 为 0；切回来必须重新量高度。
+      composerAutoGrow(kind);
       positionConversationRail(kind);
       renderConversationRail(kind);
       scrollConversationToBottom(kind);

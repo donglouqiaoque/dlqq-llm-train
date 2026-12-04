@@ -143,6 +143,7 @@ code/                   所有 Python
   openai_client.py      OpenAI 兼容客户端（Base URL、Key、SSE、tools、embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP、工具 schema、tools/call）
   common.py             find_root / properties 保序读写 / 路径解析 / 父进程看门狗 / 隐藏目录
+  device_utils.py       跨后端设备探测与选择（CUDA/ROCm、XPU、MPS、NPU、HPU、XLA、MTIA、CPU）
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
@@ -202,19 +203,24 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   安装表单按 PyTorch / Numpy / transformers 三行填写；PyTorch 的芯片类型下拉框来自实际可用的
   硬件后端（CPU / GPU NVIDIA / AMD / Apple / XPU 等），CUDA 版本输入框填数字版本
   （CUDA 12.6 / ROCm 6.2），Torch 库版本单独填写。`cu126` 等只做内部映射。
-  检测环境只负责芯片类型/CUDA 版本；同时读取当前已安装版本填入版本框。已安装 torch 时 CUDA
-  输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），不再被驱动
-  CUDA 覆盖；只有未安装 PyTorch 时才读取 `nvidia-smi` 头部报告的实际版本（如 12.8 / 13.4），
-  按实际主次版本生成 `cu128` / `cu134` 等通道，不再只映射两个固定版本。CUDA 低于 12.6 时
-  环境页显示“未安装-未找到可用的PyTorch版本”并禁止安装；高于 13.4 时按最高支持的 `cu134`
+  检测环境只负责芯片类型/加速器版本；同时读取当前已安装版本填入版本框。已安装 torch 时 CUDA
+  输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），ROCm 填
+  `+rocmX.Y`，不再被驱动版本覆盖；未安装时才按实际检测处理：NVIDIA 用 `nvidia-smi`，
+  AMD 用 ROCm 信息/torch HIP，Apple 用 macOS/MPS，Intel XPU/NPU 用系统视频控制器/PnP，
+  NPU/HPU/XLA/MTIA 以已安装 torch 后端为准。CUDA 低于 12.6 时环境页显示
+  “未安装-未找到可用的PyTorch版本”并禁止安装；高于 13.4 时按最高支持的 `cu134`
   填入；12.6～13.4 之间按实际版本填入。安装时跳过已安装且版本相同的库。版本输入框留空即安装最新版。
+  训练 / 对话 / 桥接服务统一通过 `device_utils.select_device()` 选择设备：CUDA/ROCm → XPU
+  → MPS → NPU → HPU → XLA → MTIA → CPU；CUDA/XPU 使用 bf16 autocast，其它后端走 fp32。
   `make_release` 把发行包 Python 限定为解释器 + pip/ensurepip + MCP BLE 后端，
   site-packages 白名单之外（包括 torch / numpy / transformers 及其全部传递依赖）全部删除，
   并校验白名单包可导入；训练依赖只留在本地 `.runtime\python`。发行包不复制 README /
-  AGENTS，只复制 LICENSE 与 THIRD-PARTY-NOTICES.txt。项目版权声明写在 LICENSE 首部，
+  AGENTS，只复制 LICENSE 与 THIRD-PARTY-NOTICES.txt；同时带上
+  `model\chat_demo`（已训练权重）和 `res\chat_demo`（演示语料）。项目版权声明写在 LICENSE 首部，
   不单独维护 COPYRIGHT 文件。
   安装日志落盘到 `.cache\train-logs\env\install-*.log`，SSE 断开或浏览器刷新后用
-  `GET /api/env/log` 回填；环境页用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
+  `GET /api/env/log` 回填；环境页实时用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
+  历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
   WebUI 启动时检测一次 Python 和 API 模型；之后训练、对话、服务启动前不重复自动检测，
@@ -239,7 +245,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA，以及 `system.torch_recommend` 显卡/驱动推荐） |
-| GET | `/api/env/log` | 返回 `train-logs\env\` 中最近一份安装日志的原始尾部（保留 `\r` / ANSI）和 `running`，用于浏览器刷新后回填环境安装日志 |
+| GET | `/api/env/log` | 返回 `train-logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
@@ -278,7 +284,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/server/status` | 桥接服务状态与端口 |
 | GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
 | POST | `/api/config/save` | 逐行改 value 保存（保注释与键顺序），先备份 |
-| POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / wheel 索引 URL；原始输出走 `env-raw` |
+| POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
 | POST | `/api/train/start` `train/stop` | 启动 / 停止训练子进程 |
 | POST | `/api/chat` | 对话，返回 SSE：`context` / `meta` / `reasoning` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计 |
