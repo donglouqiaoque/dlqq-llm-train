@@ -64,7 +64,7 @@
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
 | RAG | 配置 RAGFlow 地址、端口和 API Key 环境变量名，测试连接、拉取知识库；工作流控制检索步骤，日志查看每次检索流程 |
-| 版权鸣谢 | 列出全部随包第三方组件（前端库、Python 运行时/依赖、Java 运行时/依赖库、构建工具）及用户自行安装的训练依赖，附版本、许可证和本地许可证路径；并鸣谢设计参考 DSH 及附 MIT 许可证 |
+| 版权鸣谢 | 列出全部随包第三方组件（前端库、Python 运行时/依赖、Java 运行时/依赖库、构建工具）及用户自行安装的训练依赖，附版本、许可证和本地许可证路径；并鸣谢 DSH 设计参考、QQ 官方机器人 Node.js SDK 协议参考及各自 MIT 许可证 |
 
 > **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
@@ -160,7 +160,7 @@ script\make_release\make_release_env.ps1
   `code\__pycache__` / `code\web\__pycache__`，并弹出「保留 / 删除 / 取消」选择：
   选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除。
 
-项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
+项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证、未随包分发的设计/协议参考（含 DSH 与 QQ 官方 Node.js SDK）见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
 自动化模式加 `-NoPause` 或 `-Ai`；只重打包已有入口时加 `-SkipBuild`。
 
@@ -688,7 +688,7 @@ script\                 源码构建脚本（构建入口、运行时、发行�
   python\               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（训练依赖由环境页安装）
   java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
   default_workspace\    Agent 默认工作区
-licenses\               随包第三方许可证文本
+licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
 .release\               发行包输出（bin / zip / exe，不进版本库）
 code\                   所有 Python
   config\version.json   project_name / version（打开发行包时读取）
@@ -745,7 +745,7 @@ model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkp
                         每个目录含 config.json / model.safetensors / chars.json / meta.json
 .cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（目录纳入版本控制，内容忽略）
 .ai_res\                AI 临时目录（不进版本库，不参与训练）
-THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
+THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/协议参考的许可证清单（人工维护）
 ```
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位，整个目录搬到哪都能跑；
@@ -947,6 +947,9 @@ RAGFlow 检测完成后会把知识库名称显示在环境页，并同步填充
 
 QQ 接入使用本机 Python 标准库实现 WebSocket，不依赖 Node/MCP；需要能访问
 `bots.qq.com` 和 `api.sgroup.qq.com`。群聊默认只有 @机器人时才会处理，可在 QQ 页关闭该选项。
+协议客户端在实现时参考了 QQ 官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时
+没有使用、也没有分发该官方 Node.js SDK；详情和其 MIT 许可证见「版权鸣谢」和
+`licenses\QQBOT-NODEJS-MIT.txt`。
 
 
 「Agent」页列出工具能力为“支持”或“未知”的 API 模型，以及已保存的 MCP 服务器。模型和思考等级

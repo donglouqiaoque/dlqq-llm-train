@@ -66,7 +66,7 @@ new port, and an empty Enter exits. Twelve tabs:
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
-| Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DeepSeek Harness (DSH) design reference with its MIT license |
+| Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DSH design reference and the QQ official Node.js SDK protocol reference with their MIT licenses |
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
@@ -193,7 +193,8 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
   removes that user data as well.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
-no separate `COPYRIGHT` file. Third-party copyrights and licenses are in
+no separate `COPYRIGHT` file. Third-party copyrights and licenses, plus the non-distributed
+design/protocol references (DSH and the QQ official Node.js SDK), are in
 `THIRD-PARTY-NOTICES.txt` and `licenses\`.
 
 Add `-NoPause` or `-Ai` for automation; add `-SkipBuild` to package the existing launcher.
@@ -787,7 +788,7 @@ script\                 source build scripts (launcher, runtime, release)
   python\               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (training deps installed from Environment tab)
   java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
   default_workspace\    default Agent workspace
-licenses\               bundled third-party license texts
+licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
 .release\               release output (bin / zip / exe, not in git)
 code\                   all Python
   config\version.json   project_name / version (read when building a release)
@@ -844,7 +845,7 @@ model\                  training output (model\<name>\ standard HF directory + c
                         config.json / model.safetensors / chars.json / meta.json
 .cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media/Agent runtime checkpoints (directory tracked, contents ignored)
 .ai_res\                AI scratch area (not in git, never used for training)
-THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
+THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries and non-distributed design/protocol references (manual)
 ```
 
 - The project root is found by walking up to the directory containing `code\train.py`.
@@ -1106,7 +1107,10 @@ The **QQ** tab connects the local Agent to an official QQ bot:
 
 QQ uses a standard-library Python WebSocket implementation and requires access to
 `bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only
-when the bot is mentioned by default; this can be changed on the QQ tab.
+when the bot is mentioned by default; this can be changed on the QQ tab. The protocol client was
+written with reference to Tencent's public `@tencent-connect/qqbot-nodejs` source, but the official
+Node.js SDK is neither used at runtime nor distributed; see Credits and
+`licenses\QQBOT-NODEJS-MIT.txt` for the MIT license.
 
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
 saved MCP servers. Model and thinking level are combined into one composer button. The tool button

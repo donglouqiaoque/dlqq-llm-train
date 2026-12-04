@@ -646,13 +646,14 @@
     <div class="muted" style="margin-bottom:8px">
       本项目代码采用 MIT 许可证。下面列出随 WebUI、发行包或项目运行时一起使用的全部第三方组件，
       包括前端库、Python 运行时/随包依赖、Java 运行时和 Java 依赖库；
-      用户自行安装、不随包分发的训练依赖也单独标明。完整许可证原文以随包
+      用户自行安装、不随包分发的训练依赖也单独标明；未随包分发、仅作设计或协议参考的公开实现
+      也一并列明。完整许可证原文以随包
       <code>THIRD-PARTY-NOTICES.txt</code> 和 <code>licenses\</code> 为准。
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <strong>本项目：dlqq-llm-train</strong><br>
       <span class="muted">MIT License · Copyright (c) 2026 鸫楼桥鹊</span><br>
-      <span class="muted">本项目代码 MIT；第三方组件按各自许可证分发。</span>
+      <span class="muted">本项目代码 MIT；随包第三方组件按各自许可证分发；仅作参考、未随包分发的组件不在此列分发。</span>
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <strong>设计参考与鸣谢：DeepSeek Harness（DSH）</strong><br>
@@ -687,6 +688,50 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.</pre>
       </details>
+    </div>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
+      <strong>协议参考与鸣谢：QQ 官方机器人 Node.js SDK</strong><br>
+      <span class="muted">@tencent-connect/qqbot-nodejs 1.1.0 · MIT License ·
+        Copyright (c) 2026 Tencent</span><br>
+      <span class="muted">
+        本项目通过 QQ 开放平台官方机器人接口接入：
+        <code>bots.qq.com</code> 获取 access_token，
+        <code>api.sgroup.qq.com</code> 调用 REST API 和官方 WebSocket Gateway。
+        本项目在运行时<strong>没有使用</strong>官方 Node.js SDK，也<strong>没有分发</strong>
+        该 SDK 或其依赖；<code>code/qq_client.py</code> 是用 Python 标准库重写的协议客户端，
+        实现时参考了官方 <code>@tencent-connect/qqbot-nodejs</code> 的公开源码。
+        官方 SDK 按其 MIT 许可证发布。
+      </span>
+      <details style="margin-top:8px">
+        <summary style="cursor:pointer;color:#9fb8d8">官方 QQ 机器人 Node.js SDK MIT 许可证全文</summary>
+        <pre style="margin:8px 0 0;max-height:300px;overflow:auto;white-space:pre-wrap;
+                    color:#aab4c4;font:12px/1.55 Consolas,'Courier New',monospace">MIT License
+
+Copyright (c) 2026 Tencent
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+      </details>
+      <div class="muted" style="margin-top:6px">
+        许可证原文同时收录于 <code>licenses\QQBOT-NODEJS-MIT.txt</code>；
+        上游项目：<a href="https://github.com/tencent-connect/qqbot-nodejs"
+        target="_blank" rel="noopener">github.com/tencent-connect/qqbot-nodejs</a>。
+      </div>
     </div>
     <h3 style="margin:18px 0 8px;font-size:15px">前端库</h3>
     <table class="licenses">
@@ -857,7 +902,8 @@ SOFTWARE.</pre>
       DOMPurify 为 Apache-2.0 / MPL-2.0 双许可，本项目使用 Apache-2.0。<br>
       Python 运行时、Java 运行时与 Java/Python 依赖库的版本、许可证和随包许可证文件见
       THIRD-PARTY-NOTICES.txt、licenses\、.runtime\python\licenses\ 和
-      .runtime\java\legal\。
+      .runtime\java\legal\。QQ 官方 Node.js SDK 仅作协议参考、未随包分发，其 MIT
+      许可证原文另见 licenses\QQBOT-NODEJS-MIT.txt。
     </div>
   </section>
 </main>

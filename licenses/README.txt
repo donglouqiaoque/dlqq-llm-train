@@ -2,8 +2,10 @@ License files bundled with dlqq-llm-train
 ==========================================
 
 This directory holds license texts for third-party components whose own jar
-or package does not embed a complete license text. For the authoritative
-component-to-license mapping see ../THIRD-PARTY-NOTICES.txt.
+or package does not embed a complete license text, plus the license of the
+non-distributed QQ official Node.js SDK that was used as a protocol reference.
+For the authoritative component-to-license mapping see
+../THIRD-PARTY-NOTICES.txt.
 
 Files
 -----
@@ -22,6 +24,9 @@ UNICODE-LICENSE.txt      Unicode License V3 (Unicode 16.0 data in CPython)
 PYTHON-BUNDLED-LIBS.txt  Third-party native libraries inside the CPython
                          runtime (OpenSSL, libffi, SQLite, zlib, expat,
                          mpdecimal, bzip2, liblzma, zstd, Unicode, CRT)
+QQBOT-NODEJS-MIT.txt     MIT license of Tencent's @tencent-connect/qqbot-nodejs
+                         1.1.0, referenced only for the QQ Open Platform
+                         protocol client; the SDK itself is not distributed
 
 Java dependency mapping (all versions match .runtime\libs)
 ----------------------------------------------------------

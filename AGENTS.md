@@ -120,7 +120,7 @@ script/                 源码构建脚本
   default_workspace/    Agent 默认工作区
   mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
 .release/               发行包输出（bin / zip / exe，不进版本库）
-licenses/               随包第三方许可证文本
+licenses/               随包第三方许可证文本与未随包分发的参考实现许可证
 code/                   所有 Python
   config/version.json   project_name / version（发行包脚本读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
@@ -175,7 +175,7 @@ properties/             四个训练配置（要开源，注释写给外人看�
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
 .cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（内容忽略；Windows 下自动隐藏）
-THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库的许可证清单（人工维护）
+THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/协议参考的许可证清单（人工维护）
 ```
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位（`common.find_root`），脚本搬家不失效。
@@ -453,6 +453,8 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置模型、
 工作区、群聊 @ 策略，启停服务并查看会话/运行日志；日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
+协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
+官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

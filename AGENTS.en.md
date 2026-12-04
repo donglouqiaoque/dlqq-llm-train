@@ -151,7 +151,7 @@ script/                 source build scripts
   default_workspace/    default Agent workspace
   mingw64/              MinGW-w64 used to build start.exe (build output)
 .release/               release output (bin / zip / exe, not in git)
-licenses/               bundled third-party license texts
+licenses/               bundled third-party license texts and licenses of non-distributed reference implementations
 code/                   all Python
   config/version.json   project_name / version (read by the release script)
   webui.py              local web service entry: sets module path and calls main
@@ -206,7 +206,7 @@ properties/             four training configs (open-sourced, comments written fo
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
 .cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media, Agent runtime checkpoints (contents ignored; hidden on Windows)
-THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries (manual)
+THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries and non-distributed design/protocol references (manual)
 ```
 
 - The project root is found by walking up to the directory containing `code\train.py`
@@ -524,7 +524,10 @@ collects built-in and MCP tools, calls the local `/api/agent/chat` for the full 
 sends the final answer back to QQ. The QQ tab selects the model/workspace, configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. QQ runs only inside the WebUI process and uses
-its internal port and one-time token.
+its internal port and one-time token. The protocol client was written with reference to Tencent's
+public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not used at runtime and
+is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
+`THIRD-PARTY-NOTICES.txt`.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at
