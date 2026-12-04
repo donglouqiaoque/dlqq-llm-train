@@ -286,7 +286,7 @@ function trainReset() {
   }
 }
 
-const TAB_IDS = new Set(['train', 'chat', 'agent', 'api', 'server', 'env',
+const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'server', 'env',
                          'config', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
@@ -316,6 +316,9 @@ function activateTab(tab, options) {
   }
   if (b.dataset.tab === 'rag') {
     ragActivate();
+  }
+  if (b.dataset.tab === 'qq') {
+    qqActivate();
   }
   if (!options.skipPersist) persistActiveTab(tab);
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {

@@ -163,6 +163,7 @@ code/                   all Python
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
+    qq_service.py       QQ service config, Agent calls and runtime logs
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
@@ -174,13 +175,14 @@ code/                   all Python
   openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
   agent_tools.py        Agent built-in RAGFlow tools (dataset list / search, no MCP)
+  qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
   ragflow_client.py     RAGFlow HTTP API client (connection config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
   device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
-  index.html            eleven tabs: train / chat / Agent / API / server / environment / config / signature / MCP / RAG / credits;
+  index.html            twelve tabs: train / chat / Agent / QQ / API / server / environment / config / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert/               our own frontend assets
     css/
@@ -195,7 +197,8 @@ web/                    frontend, served by webui.py (no separate web server)
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
-      rag.js            RAGFlow config, workflow, dataset list, retrieval tests and flow logs
+      rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
+      qq.js             QQ bot config, start/stop, chat and runtime logs
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page (served by LANHandler)
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -338,10 +341,16 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
+| GET | `/api/qq/config` | read QQ bot config, Agent model/workspace choices and runtime status (never returns the secret) |
+| POST | `/api/qq/config` | save QQ AppID/Secret environment variable names, Agent model, workspace and group-mention setting; the secret itself is never stored |
+| POST | `/api/qq/start` | start the official QQ bot WebSocket service; QQ messages run through the local Agent with built-in/MCP tools |
+| POST | `/api/qq/stop` | stop the QQ bot service |
+| GET | `/api/qq/logs` | return QQ chat/runtime logs (`since` optional) for QQ page backfill |
+| POST | `/api/qq/logs/clear` | clear QQ page logs |
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
 | GET | `/api/train/status` `train/log` | training state and incremental log |
 | GET | `/api/server/status` | bridge state and port |
-| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
+| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
 | POST | `/api/config/save` | line-level value update (keeps comments/order), backs up first |
 | POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
@@ -506,9 +515,16 @@ Logs pane for both Config-tab and Agent runs (classification, attempts, hit coun
 fallback, duration and errors).
 `_agent_chat` only appends the selected definitions to `tools` and routes them inside the current
 process instead of MCP. They are independent of the MCP master switch and are not listed as MCP
-tools. `_agent_chat` appends only the selected definitions to `tools` and
-routes them inside the current process instead of MCP. They are independent of the MCP master
-switch and are not listed as MCP tools.
+tools.
+
+**QQ bot**: `qq_client.py` implements the QQ Open Platform access token, WebSocket gateway
+(HELLO/Identify/heartbeat/reconnect) and C2C/group @ replies using only the standard library.
+`web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
+collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
+sends the final answer back to QQ. The QQ tab selects the model/workspace, configures group @
+behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
+event and can be backfilled from `/api/qq/logs`. QQ runs only inside the WebUI process and uses
+its internal port and one-time token.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at

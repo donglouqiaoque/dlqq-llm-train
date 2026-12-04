@@ -29,6 +29,7 @@ import ollama_client as ollama
 import mcp_client
 import openai_client
 import ragflow_client
+import qq_service
 
 from webui_state import *  # noqa: F401,F403
 from webui_sessions import *  # noqa: F401,F403
@@ -393,6 +394,20 @@ class Handler(BaseHTTPRequestHandler):
                         "servers": load_mcp_servers(),
                         "local_tools": agent_tools.metadata(),
                         "status": load_mcp_status()})
+        elif path == "/api/qq/config":
+            reg = load_workspace_registry()
+            self._json({
+                "ok": True,
+                "config": qq_service.load_qq_config(),
+                "status": qq_service.QQ.status(),
+                "models": qq_service.qq_models(),
+                "workspaces": reg.get("workspaces") or [],
+                "default_workspace": default_workspace(reg),
+            })
+        elif path == "/api/qq/logs":
+            since = (qs.get("since") or ["0"])[0]
+            self._json({"ok": True, "status": qq_service.QQ.status(),
+                        "logs": qq_service.QQ.logs(since)})
         elif path == "/api/agent/tools":
             sid = (qs.get("server") or [""])[0]
             server = find_mcp_server(sid)
@@ -649,6 +664,25 @@ class Handler(BaseHTTPRequestHandler):
                             "pending_steering": result.get("pending_steering") or []})
             elif path == "/api/agent/chat":
                 self._agent_chat(body)
+            elif path == "/api/qq/config":
+                try:
+                    cfg = qq_service.save_qq_config(body)
+                except (OSError, ValueError) as e:
+                    return self._err(400, f"{type(e).__name__}: {e}")
+                self._json({"ok": True, "config": cfg,
+                            "status": qq_service.QQ.status()})
+            elif path == "/api/qq/start":
+                try:
+                    qq_service.QQ.start(body.get("config") or body)
+                except (ValueError, OSError) as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True, "status": qq_service.QQ.status()})
+            elif path == "/api/qq/stop":
+                qq_service.QQ.stop()
+                self._json({"ok": True, "status": qq_service.QQ.status()})
+            elif path == "/api/qq/logs/clear":
+                qq_service.QQ.clear_logs()
+                self._json({"ok": True})
             elif path == "/api/sign":
                 self._sign(body)
             else:

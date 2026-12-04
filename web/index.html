@@ -25,6 +25,7 @@
   <button data-tab="train" class="on">训练</button>
   <button data-tab="chat">对话</button>
   <button data-tab="agent">Agent</button>
+  <button data-tab="qq">QQ</button>
   <button data-tab="api">API</button>
   <button data-tab="server">服务</button>
   <button data-tab="env">环境</button>
@@ -97,6 +98,43 @@
         <div class="statusdock" id="chatContextMeter"></div>
       </div>
     </div>
+  </section>
+
+  <section id="qq">
+    <div class="row oneline">
+      <label>模型</label>
+      <div class="select-scroll"><select id="qqModel"></select></div>
+      <label>工作区</label>
+      <select id="qqWorkspace"></select>
+      <button class="primary" id="btnQqStart">启动QQ</button>
+      <button class="danger" id="btnQqStop" disabled>停止</button>
+      <span class="muted" id="qqState">未运行</span>
+    </div>
+    <div class="row oneline">
+      <label>AppID 环境变量</label>
+      <input id="qqAppIdEnv" type="text" value="QQ_BOT_APP_ID"
+             autocomplete="off" spellcheck="false">
+      <label>Secret 环境变量</label>
+      <input id="qqAppSecretEnv" type="text" value="QQ_BOT_APP_SECRET"
+             autocomplete="off" spellcheck="false">
+      <label class="muted"><input type="checkbox" id="qqRequireMention" checked>
+        群聊需 @</label>
+      <button id="btnQqSave">保存配置</button>
+    </div>
+    <div class="muted qqhelp">
+      QQ 服务在本机 Agent 中运行，会使用本机内置工具和已启用的 MCP 工具；
+      凭据只从环境变量读取，不写入配置。修改环境变量后需重启 WebUI。
+    </div>
+    <div class="subtabs">
+      <button data-qq-pane="chat" class="on">会话</button>
+      <button data-qq-pane="log">日志</button>
+      <div class="spacer"></div>
+      <button id="btnQqClear">清空</button>
+    </div>
+    <div class="srvpane msgs" id="qqChat">
+      <div class="empty">启动 QQ 服务后，这里显示 QQ 用户与 Agent 的对话</div>
+    </div>
+    <div class="srvpane log" id="qqLog" style="display:none"></div>
   </section>
 
   <section id="api">
@@ -962,6 +1000,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/agent-chat.js"></script>
 <script src="/assert/js/settings.js"></script>
 <script src="/assert/js/rag.js"></script>
+<script src="/assert/js/qq.js"></script>
 <script src="/assert/js/main.js"></script>
 </body>
 </html>

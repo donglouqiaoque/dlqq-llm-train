@@ -896,6 +896,9 @@ function bindEvents() {
   es.addEventListener('mcp-status', e => {
     try { applyMcpStatusEvent(JSON.parse(e.data)); } catch (err) { /* 状态刷新不阻断其它事件 */ }
   });
+  es.addEventListener('qq-log', e => {
+    try { qqOnLog(JSON.parse(e.data)); } catch (err) { /* QQ 日志失败不阻断其它事件 */ }
+  });
   es.addEventListener('env-raw', e => {
     const d = JSON.parse(e.data);
     envWrite(d.data || '');

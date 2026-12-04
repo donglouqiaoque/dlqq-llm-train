@@ -132,6 +132,7 @@ code/                   所有 Python
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
+    qq_service.py       QQ 服务配置、Agent 调用和运行日志
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
@@ -143,13 +144,14 @@ code/                   所有 Python
   openai_client.py      OpenAI 兼容客户端（Base URL、Key、SSE、tools、embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP、工具 schema、tools/call）
   agent_tools.py        Agent 内置 RAGFlow 工具（知识库列表 / 检索，不依赖 MCP）
+  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
   ragflow_client.py     RAGFlow HTTP API 客户端（连接配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 路径解析 / 父进程看门狗 / 隐藏目录
   device_utils.py       跨后端设备探测与选择（CUDA/ROCm、XPU、MPS、NPU、HPU、XLA、MTIA、CPU）
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十一个页签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
+  index.html            十二个页签：训练 / 对话 / Agent / QQ / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert/               自有前端资源
     css/
@@ -165,6 +167,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
+      qq.js             QQ 机器人配置、启停、会话和运行日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页（LANHandler 托管）
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -294,10 +297,16 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
+| GET | `/api/qq/config` | 读取 QQ 机器人配置、Agent 模型/工作区选项和运行状态（不返回 Secret） |
+| POST | `/api/qq/config` | 保存 QQ AppID/Secret 环境变量名、Agent 模型、工作区和群聊 @ 设置；不保存 Secret 本身 |
+| POST | `/api/qq/start` | 启动 QQ 官方机器人 WebSocket 服务；QQ 消息交给本机 Agent，可调用内置/MCP 工具 |
+| POST | `/api/qq/stop` | 停止 QQ 机器人服务 |
+| GET | `/api/qq/logs` | 返回 QQ 会话/运行日志（`since` 可选），供 QQ 页刷新回填 |
+| POST | `/api/qq/logs/clear` | 清空 QQ 页日志 |
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
 | GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
-| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
+| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
 | POST | `/api/config/save` | 逐行改 value 保存（保注释与键顺序），先备份 |
 | POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
@@ -437,6 +446,13 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 查询拆分、轮次、相似度过滤、重试调整、回退和复核步骤。
 `_agent_chat` 只把当前勾选的工具追加到 `tools`，路由到当前进程执行，不经过 MCP。它们不受 MCP
 总开关影响，也不出现在 MCP 工具列表里。工具结果普通文本返回给模型。
+
+**QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
+（HELLO/Identify/心跳/重连）和 C2C/群聊 @ 消息回复；`web/qq_service.py` 管理
+`.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
+并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置模型、
+工作区、群聊 @ 策略，启停服务并查看会话/运行日志；日志通过 SSE `qq-log` 实时推送并支持
+`/api/qq/logs` 回填。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

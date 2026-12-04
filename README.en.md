@@ -51,13 +51,14 @@ For a source checkout, first run `script\compile_start\compile_start_exe.bat` (a
 automation) to build `.runtime\start.exe`; the release package already includes it.
 Double-click `.runtime\start.exe`; the browser opens the local console at an address like
 `http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
-new port, and an empty Enter exits. Eleven tabs:
+new port, and an empty Enter exits. Twelve tabs:
 
 | Tab | What it does |
 |---|---|
 | Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\`. The Train page restores training logs only; environment install logs stay on the Environment page |
 | Chat | pick a config and type; the reply streams character by character and can be stopped |
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
+| QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
@@ -799,6 +800,7 @@ code\                   all Python
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
+    qq_service.py       QQ service config, Agent calls and runtime logs
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
@@ -810,12 +812,13 @@ code\                   all Python
   openai_client.py      OpenAI-compatible API client (Base URL / env-var Key / SSE / embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP / tool schemas)
   agent_tools.py        Agent built-in tools (RAGFlow dataset list / search, no MCP)
+  qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
   ragflow_client.py     RAGFlow HTTP API client (config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / watchdog / hide dir
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (stdlib only)
 web\                    frontend served by webui.py
-  index.html            eleven tabs: train / chat / Agent / API / server / environment / config / signature / MCP / RAG / credits;
+  index.html            twelve tabs: train / chat / Agent / QQ / API / server / environment / config / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert\
     css\
@@ -831,6 +834,7 @@ web\                    frontend served by webui.py
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
+      qq.js             QQ bot config, start/stop, chat and runtime logs
       main.js           chat UI, training controls, startup initialization, SSE sync
   chat.html             LAN read-only chat page
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -1085,6 +1089,24 @@ again. If datasets can be listed but retrieval reports `Network is unreachable` 
 RAGFlow itself cannot reach its embedding/rerank model or the external network; check the RAGFlow
 model-provider settings, whether the model has been downloaded, and Docker-container connectivity
 to that model, not this WebUI connection.
+
+### Connect a QQ bot (optional)
+
+The **QQ** tab connects the local Agent to an official QQ bot:
+
+1. create a bot on the QQ Open Platform and set its AppID/AppSecret environment variables before
+   starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
+   variable names, never the secret;
+2. select the Agent model and workspace on the QQ tab, then press **Start QQ**;
+3. QQ private messages and group @ messages enter the local Agent, which uses the same built-in
+   tools and enabled MCP tools as the Agent tab, and the final answer is sent back through the QQ
+   API;
+4. each QQ conversation has its own Agent session, shown in the session list; the QQ tab shows QQ
+   user messages, Agent replies, tool calls and runtime logs in real time.
+
+QQ uses a standard-library Python WebSocket implementation and requires access to
+`bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only
+when the bot is mentioned by default; this can be changed on the QQ tab.
 
 The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
 saved MCP servers. Model and thinking level are combined into one composer button. The tool button

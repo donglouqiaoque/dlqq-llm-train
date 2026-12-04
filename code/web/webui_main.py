@@ -17,6 +17,7 @@ from webui_state import *
 from webui_runtime import local_ip, stop_all
 from webui_mcp import (load_ollama_url, mcp_monitor_start, mcp_start_all)
 from webui_server import Handler, LANHandler
+import qq_service
 import webui_runtime
 
 
@@ -81,6 +82,7 @@ def main():
     mcp_monitor_start()
 
     httpd, port = bind_port(a.host, want)
+    STATE["port"] = port
     url = f"http://{a.host}:{port}/?t={STATE['token']}"
     print("=" * 66)
     print("  dlqq-llm WebUI")
@@ -118,6 +120,10 @@ def main():
     except KeyboardInterrupt:
         print("\n[退出] 收到 Ctrl+C")
     finally:
+        try:
+            qq_service.QQ.stop()
+        except Exception:
+            pass
         stop_all()
         if lan:
             try:

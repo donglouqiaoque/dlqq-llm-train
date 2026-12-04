@@ -49,13 +49,14 @@
 生成 `.runtime\start.exe`；发行包已经自带这个入口。
 双击 `.runtime\start.exe`，浏览器会自动打开本地控制台（地址形如
 `http://127.0.0.1:49134/?t=...`）。端口被占用时不会自动换端口，会提示输入新端口，
-直接回车则退出。页面有十一个标签：
+直接回车则退出。页面有十二个标签：
 
 | 标签 | 用途 |
 |---|---|
 | 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
 | 对话 | 选配置，直接打字；回复逐字出现，可随时【停止】 |
 | Agent | 选择支持工具调用的 API 模型；可带 MCP 工具和内置 RAGFlow 知识库检索工具，也可不选工具直接对话 |
+| QQ | 启动 QQ 官方机器人服务；QQ 消息交给本机 Agent 处理，可调用本机内置工具和 MCP 工具，页面实时显示对话与运行日志 |
 | API | 接入任意 OpenAI 兼容服务，只保存 API Key 的环境变量名 |
 | 服务 | 起一个 OpenAI 兼容的本地桥接服务，页面上能实时看到每次问答 |
 | 环境 | 检测项目 Python 和加速器，安装 / 更新 torch / numpy / transformers；显示最近一次启动或 RAG 页检测的 RAGFlow 状态 |
@@ -700,6 +701,7 @@ code\                   所有 Python
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
+    qq_service.py       QQ 服务配置、Agent 调用和运行日志
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
   env_install.py        用项目 Python 安装训练 / 对话依赖
@@ -711,12 +713,13 @@ code\                   所有 Python
   openai_client.py      OpenAI 兼容 API 客户端（Base URL / 环境变量 Key / SSE / embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP / 工具 schema）
   agent_tools.py        Agent 内置工具（RAGFlow 知识库列表 / 检索，不依赖 MCP）
+  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
   ragflow_client.py     RAGFlow HTTP API 客户端（配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 父进程看门狗 / 隐藏目录
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（只依赖标准库）
 web\                    前端页面（由 webui.py 托管）
-  index.html            十一个标签：训练 / 对话 / Agent / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
+  index.html            十二个标签：训练 / 对话 / Agent / QQ / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert\
     css\
@@ -732,6 +735,7 @@ web\                    前端页面（由 webui.py 托管）
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
       rag.js            RAGFlow 配置、工作流、检索测试和流程日志
+      qq.js             QQ 机器人配置、启停、会话和运行日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   chat.html             局域网只读对话页
   libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -928,6 +932,22 @@ RAGFlow 检测完成后会把知识库名称显示在环境页，并同步填充
 点【测试连接 / 拉取知识库】手动重新检测；环境页的【检测环境】不会重复探测 RAGFlow。若知识库能列出来但检索报 `Network is unreachable` / `Errno 101`，
 说明 RAGFlow 服务端在访问自己的 embedding / rerank 模型或外网时失败，应先检查 RAGFlow 的
 模型提供商配置、模型是否已下载，以及 Docker 容器到模型地址的网络连通性，而不是本项目连接。
+
+### 接入 QQ 机器人（可选）
+
+「QQ」页用于把本机 Agent 接到 QQ 官方机器人：
+
+1. 在 QQ 开放平台创建机器人，取得 AppID / AppSecret，并在启动 WebUI 前设置环境变量，
+   例如 `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`；页面只保存变量名，不保存 Secret；
+2. 在 QQ 页选择 Agent 模型和工作区，点【启动QQ】；
+3. QQ 私聊消息和群聊 @ 消息会进入本机 Agent，使用与 Agent 页相同的内置工具和已启用 MCP 工具，
+   Agent 的最终回答再通过 QQ 官方 API 发回；
+4. 每个 QQ 会话有独立的 Agent 会话，对话会出现在左下角「会话」列表；QQ 页可以实时查看
+   QQ 用户消息、Agent 回答、工具调用和运行日志。
+
+QQ 接入使用本机 Python 标准库实现 WebSocket，不依赖 Node/MCP；需要能访问
+`bots.qq.com` 和 `api.sgroup.qq.com`。群聊默认只有 @机器人时才会处理，可在 QQ 页关闭该选项。
+
 
 「Agent」页列出工具能力为“支持”或“未知”的 API 模型，以及已保存的 MCP 服务器。模型和思考等级
 合并到输入框下方的模型按钮；工具按钮显示 `工具 · 146`（当前已选工具总数，包含内置工具和 MCP
