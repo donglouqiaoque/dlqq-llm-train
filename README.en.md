@@ -1242,9 +1242,9 @@ Deleting a session opens an irreversible confirmation dialog. It requires the ex
 name and session name before the **Permanently delete** button becomes available; the backend
 validates the same two names again.
 
-Workspace rows can be renamed or deleted. The default workspace cannot be deleted; deleting any
-other workspace requires typing its exact name and path in a custom dialog, and its sessions are
-moved into the default workspace.
+Workspace rows can be renamed or deleted. The default workspace cannot be renamed or deleted;
+deleting any other workspace requires typing its exact name and path in a custom dialog, and its
+sessions are moved into the default workspace.
 
 Chat and Agent sessions can run concurrently: switching sessions does not abort an in-flight
 stream, background turns continue receiving tokens and save their own history, usage and model

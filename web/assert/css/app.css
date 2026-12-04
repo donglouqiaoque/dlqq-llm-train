@@ -764,7 +764,8 @@
                 box-shadow:0 0 0 3px rgba(79,140,255,.2); }
   .modal-inputrow { display:flex; gap:8px; align-items:center; }
   .modal-inputrow input { flex:1; min-width:0; }
-  .modal-inputrow button { white-space:nowrap; }
+  .modal-inputrow button { flex:0 0 auto; min-width:88px; padding:6px 12px;
+                           white-space:nowrap; overflow:visible; }
   .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   .modal-actions button { padding:6px 16px; }
   .modal-actions button.primary { border-color:var(--accent); }

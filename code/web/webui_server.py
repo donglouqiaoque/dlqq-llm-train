@@ -590,7 +590,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/workspaces":
                 action = str(body.get("action") or "add").lower()
                 if action == "rename":
-                    w = rename_workspace(body.get("id") or "", body.get("title") or "")
+                    wid = str(body.get("id") or "")
+                    default_ws = default_workspace()
+                    if default_ws and wid == default_ws.get("id"):
+                        return self._err(400, "默认工作区不允许改名")
+                    w = rename_workspace(wid, body.get("title") or "")
                     if not w:
                         return self._err(404, "工作区不存在")
                     reg = load_workspace_registry()

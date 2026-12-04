@@ -276,7 +276,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/attachments` | 输入区粘贴/选择的 `.txt` / `.md` 文本写入 `.cache/attachments/<会话 ID>/<uuid>.<ext>`，返回缓存文件的绝对路径、名称和大小；单文件上限 1MB |
 | POST | `/api/attachments/check` | 草稿恢复时校验附件路径：请求体 `paths`，只接受 `.cache/attachments` 内真实存在的文件，返回 `items[{path, ok}]` |
 | GET | `/api/workspaces` | Agent 工作区注册表（路径、标题、默认工作区） |
-| POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
+| POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名，默认工作区拒绝改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
 | GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |

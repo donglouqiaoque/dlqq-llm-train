@@ -242,14 +242,29 @@ def pick_workspace_folder():
     """在 WebUI 所在桌面弹出原生目录选择框，返回绝对路径。"""
     if os.name != "nt":
         raise ValueError("当前系统不支持原生目录选择")
+    # 用一个 TopMost 的隐藏 owner 承载 FolderBrowserDialog：
+    # 浏览器窗口在后台时，普通对话框可能被压到浏览器下面；owner 置顶后
+    # 系统会把模态对话框保持在最前，避免用户必须最小化浏览器。
     script = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
         "Add-Type -AssemblyName System.Windows.Forms;"
+        "$owner=New-Object System.Windows.Forms.Form;"
+        "$owner.Text='选择 Agent 工作区目录';"
+        "$owner.TopMost=$true;"
+        "$owner.ShowInTaskbar=$false;"
+        "$owner.FormBorderStyle=[System.Windows.Forms.FormBorderStyle]::None;"
+        "$owner.StartPosition=[System.Windows.Forms.FormStartPosition]::CenterScreen;"
+        "$owner.Width=1;"
+        "$owner.Height=1;"
+        "$owner.Opacity=0;"
+        "$owner.Show();"
+        "$owner.Activate();"
         "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
         "$d.Description='选择 Agent 工作区目录';"
         "$d.ShowNewFolderButton=$true;"
-        "if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK)"
-        "{[Console]::Out.Write($d.SelectedPath)}"
+        "if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK)"
+        "{[Console]::Out.Write($d.SelectedPath)};"
+        "$owner.Dispose()"
     )
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
@@ -268,6 +283,9 @@ def pick_workspace_folder():
 
 def rename_workspace(wid, title):
     reg = load_workspace_registry()
+    default = default_workspace(reg)
+    if default and wid == default.get("id"):
+        return None
     for w in reg.get("workspaces") or []:
         if w.get("id") == wid:
             w["title"] = str(title or "").strip()[:80] or os.path.basename(w.get("path") or "")

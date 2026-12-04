@@ -624,16 +624,21 @@ function renderAgentWorkspaces() {
     row.appendChild(el('span', 'ticon', '📁'));
     row.appendChild(el('span', 't', w.title || w.path || '工作区'));
     const acts = el('span', 'acts');
+    const isDefaultWorkspace = w.id === DEFAULT_WORKSPACE_ID;
     const add = el('button', '', '＋');
     add.type = 'button';
     add.title = '在此工作区新建会话';
     add.onclick = e => { e.stopPropagation(); agentNewChat(w.id); };
     const ren = el('button', '', '改名');
     ren.type = 'button';
-    ren.onclick = e => { e.stopPropagation(); renameWorkspace(w); };
+    ren.disabled = isDefaultWorkspace;
+    ren.title = isDefaultWorkspace ? '默认工作区不允许改名' : '重命名工作区';
+    ren.onclick = e => {
+      e.stopPropagation();
+      if (!isDefaultWorkspace) renameWorkspace(w);
+    };
     const del = el('button', '', '删除');
     del.type = 'button';
-    const isDefaultWorkspace = w.id === DEFAULT_WORKSPACE_ID;
     del.disabled = isDefaultWorkspace;
     del.title = isDefaultWorkspace ? '默认工作区不允许删除' : '删除工作区';
     del.onclick = e => {

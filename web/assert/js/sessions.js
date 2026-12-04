@@ -324,6 +324,9 @@ async function importAgentDshSession(file) {
 }
 
 async function renameWorkspace(w) {
+  if (!w || w.id === DEFAULT_WORKSPACE_ID) {
+    return toast('默认工作区不允许改名');
+  }
   const title = await askText({
     title: '重命名工作区',
     message: '只修改显示名称，不会移动或重命名磁盘目录。',

@@ -320,7 +320,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/attachments` | write a pasted/selected `.txt` / `.md` text file into `.cache/attachments/<session id>/<uuid>.<ext>` and return the cache file's absolute path, name and size; 1 MB per file |
 | POST | `/api/attachments/check` | validate attachment paths when restoring a draft: body `paths`, accepting only existing files under `.cache/attachments`, and returning `items[{path, ok}]` |
 | GET | `/api/workspaces` | Agent workspace registry (path, title, default workspace) |
-| POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename`; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
+| POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename` rejects the default workspace; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
 | GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
