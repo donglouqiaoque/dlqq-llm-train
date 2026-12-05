@@ -1116,15 +1116,19 @@ class Handler(BaseHTTPRequestHandler):
         msgs = merge_session_history(
             _session_id(body.get("session_id")), msgs, body.get("history_start"))
         payload = {"model": model, "messages": msgs, "stream": True}
-        for key in ("temperature", "top_p", "max_tokens", "max_completion_tokens"):
+        for key in ("temperature", "top_p"):
             if key in body and body[key] is not None:
                 payload[key] = body[key]
         output_budget = openai_output_budget(api, model)
-        payload.setdefault("max_tokens", output_budget)
-        if "thinking" in body:
-            level = _thinking_level(body.get("thinking"))
-            payload.update(openai_thinking_payload(
-                openai_model_thinking(api, model), level, api=api))
+        if body.get("max_completion_tokens") is not None:
+            payload["max_completion_tokens"] = body["max_completion_tokens"]
+        elif body.get("max_tokens") is not None:
+            payload["max_tokens"] = body["max_tokens"]
+        else:
+            payload["max_tokens"] = output_budget
+        thinking_info = openai_model_thinking(api, model) if "thinking" in body else {}
+        level = _thinking_level(body.get("thinking"), thinking_info)
+        payload.update(openai_thinking_payload(thinking_info, level, api=api))
         overflow_retries = 0
         while True:
             payload["messages"] = compact_for_context(
@@ -1165,9 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             self._sse("meta", {"model": f"{api['name']}/{model}", "config": f"{api['name']}/{model}",
                                "info": {"backend": "openai",
-                                        "thinking": _thinking_level(
-                                            body.get("thinking")) not in (
-                                                "off", "default")}})
+                                        "thinking": level not in ("off", "default")}})
             for obj in ollama.iter_sse(resp):
                 part = _usage_from_obj(obj)
                 if part:
@@ -1455,6 +1457,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not n:
                     return self._err(400, f"{key} 必须是正整数")
                 ov[key] = n
+        if "output_field" in raw:
+            field = raw["output_field"]
+            if not isinstance(field, str) or not field.strip():
+                return self._err(400, "请填写最大输出的请求字段名")
+            field = field.strip()
+            if field in ("model", "messages", "stream", "stream_options", "tools", "tool_choice",
+                         "temperature", "top_p", "thinking", "reasoning_effort", "response_format"):
+                return self._err(400, f"{field} 已用于其他请求参数")
+            ov["output_field"] = field
         if raw.get("tool_use") in ("native", "none", "unknown"):
             ov["tool_use"] = raw["tool_use"]
         modalities = raw.get("input_modalities")
@@ -1466,39 +1477,29 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(efforts, dict):
             clean = {}
             for level, value in efforts.items():
-                level = str(level or "").strip().lower()
-                if not level:
-                    continue
-                if value is None or value == "":
-                    clean[level] = None
-                else:
-                    clean[level] = str(value).strip()
+                level = str(level or "").strip()
+                if not level or level == "default" or level in clean:
+                    return self._err(400, "思考档位名称不能为空、重复或使用保留名称 default")
+                clean[level] = None if level == "off" else (str(value or "").strip() or None)
             if clean:
                 ov["reasoning_efforts"] = clean
+        elif "reasoning_efforts" in raw and efforts is None:
+            ov["reasoning_efforts"] = None
 
-        data = load_model_overrides()
-        per_api = data.get(api_id)
-        if not isinstance(per_api, dict):
-            per_api = {}
-        if ov:
-            per_api[model_name] = ov
-        else:
-            per_api.pop(model_name, None)
-        if per_api:
-            data[api_id] = per_api
-        else:
-            data.pop(api_id, None)
-        save_model_overrides(data)
+        try:
+            per_api = save_model_override(api_id, model_name, ov)
+        except OSError as exc:
+            return self._err(500, str(exc))
 
         status = load_openai_status()
         entry = status.get(api_id) or {}
         base = entry.get("detected") or entry.get("models") or []
-        models = apply_model_overrides({"id": api_id}, base)
+        models = apply_model_overrides({"id": api_id, "model_overrides": per_api}, base)
         if entry:
-            status[api_id] = dict(entry, models=models)
+            status[api_id] = dict(entry, detected=base, models=models)
             save_openai_status(status)
         self._json({"ok": True, "models": models,
-                    "overrides": data.get(api_id) or {}})
+                    "overrides": per_api})
 
     def _agent_chat(self, body):
         model = str(body.get("model") or "").strip()
@@ -1568,11 +1569,8 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._err(400, "消息不能为空")
             msgs = [{"role": "user", "content": text}]
-        thinking = _thinking_level(body.get("thinking"))
         thinking_info = openai_model_thinking(api, upstream) if backend == "openai" else {}
-        requested_level = body.get("thinking")
-        if isinstance(requested_level, str) and requested_level in (thinking_info.get("reasoning_efforts") or {}):
-            thinking = requested_level
+        thinking = _thinking_level(body.get("thinking"), thinking_info)
 
         # 浏览器刷新/关闭标签会断开 SSE；Agent 轮次仍要后台跑完并落盘。
         self._sse_ignore_broken = True

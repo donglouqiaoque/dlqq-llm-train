@@ -721,7 +721,7 @@ function thinkingLabel(value) {
   const labels = { default: 'Default', off: '关闭', on: '开启',
                    low: '低', medium: '中', high: '高',
                    minimal: '最低', max: '最高', xhigh: '超高' };
-  return labels[value] || value;
+  return Object.hasOwn(labels, value) ? labels[value] : value;
 }
 
 function thinkingAvailable(info) {
@@ -752,8 +752,7 @@ function fillThinkingSelect(select, info) {
   // Default 表示不传思考等级，总是放在第一项，和 DSH 的模型菜单一致。
   if (values.includes('default')) values = values.filter(v => v !== 'default');
   values.unshift('default');
-  select.innerHTML = values.map(v =>
-    `<option value="${v}">${thinkingLabel(v)}</option>`).join('');
+  select.replaceChildren(...values.map(v => new Option(thinkingLabel(v), v)));
   select.value = old && values.includes(old) ? old : 'default';
 }
 

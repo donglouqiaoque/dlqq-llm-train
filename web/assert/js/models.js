@@ -76,17 +76,17 @@ function modelEffortMap(m) {
   }
   const info = (m && m.thinking) || {};
   if (Array.isArray(info.values) && info.values.length) {
-    const out = {};
+    const out = Object.create(null);
     info.values.forEach(v => { out[v] = v === 'off' ? null : v; });
     return out;
   }
   return null;
 }
 
-function selectApiModel(m) {
+function selectApiModel(m, toggle = true) {
   const card = $('#apiModelEdit');
   const item = OPENAI_APIS.find(a => a.id === API_EDIT_ID);
-  if (API_MODEL_SELECTED === m.name && card.style.display !== 'none') {
+  if (toggle && API_MODEL_SELECTED === m.name && card.style.display !== 'none') {
     API_MODEL_SELECTED = null;
     card.style.display = 'none';
     renderApiModels((item || {}).models || []);
@@ -102,39 +102,62 @@ function selectApiModel(m) {
   $('#apiModelContext').placeholder = m.context_default ? '供应商默认' : contextLabel(m.context, false);
   $('#apiModelOutput').value = output;
   $('#apiModelOutput').placeholder = m.output_default ? '供应商默认' : contextLabel(m.output, false);
+  bindCustomChoice($('#apiModelOutputField'), $('#apiModelCustomOutputField'),
+                   ov.output_field || 'max_tokens');
   $('#apiModelTool').value = ov.tool_use || m.tool_use || 'unknown';
   const inputs = ov.input_modalities || m.input_modalities || ['text'];
   $('#apiModelText').checked = inputs.includes('text');
   $('#apiModelImage').checked = inputs.includes('image');
-  const efforts = ov.reasoning_efforts && typeof ov.reasoning_efforts === 'object'
-    ? ov.reasoning_efforts : modelEffortMap(m);
+  const efforts = Object.hasOwn(ov, 'reasoning_efforts') ? ov.reasoning_efforts : modelEffortMap(m);
   $('#apiModelReason').checked = !!efforts;
   renderReasonRows(efforts);
   renderApiModels((OPENAI_APIS.find(a => a.id === API_EDIT_ID) || {}).models || []);
 }
 
-function reasonLevelOptions(selected) {
-  const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-  return levels.map(v => `<option value="${v}"${v === selected ? ' selected' : ''}>${v}</option>`).join('');
+const API_REASON_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function bindCustomChoice(select, custom, value, onChange) {
+  const preset = [...select.options].some(option => option.value && option.value === value);
+  select.value = preset ? value : '';
+  custom.value = preset ? '' : value;
+  custom.hidden = preset;
+  select.onchange = () => {
+    custom.hidden = !!select.value;
+    if (!custom.hidden) custom.focus();
+    if (onChange) onChange();
+  };
+  custom.oninput = onChange || null;
 }
 
 function addReasonRow(level, value) {
   const box = $('#apiModelReasonRows');
   const row = el('div', 'reasonrow');
   const sel = el('select', '', '');
-  sel.innerHTML = reasonLevelOptions(level || 'low');
-  const input = el('input', '', '');
+  sel.setAttribute('aria-label', '档位名称');
+  API_REASON_LEVELS.forEach(v => sel.add(new Option(v, v)));
+  sel.add(new Option('自定义…', ''));
+  const custom = el('input', 'reason-name');
+  custom.type = 'text';
+  custom.placeholder = '自定义档位名称';
+  custom.setAttribute('aria-label', custom.placeholder);
+  const input = el('input', 'reason-value');
   input.type = 'text';
   input.placeholder = 'API 参数值';
-  input.value = value == null ? (level === 'off' ? '' : (level || 'low')) : value;
-  input.disabled = (level || 'low') === 'off';
-  sel.onchange = () => {
-    input.disabled = sel.value === 'off';
-    if (!input.value || input.value === level) input.value = sel.value === 'off' ? '' : sel.value;
-  };
+  input.setAttribute('aria-label', input.placeholder);
+  input.value = value ?? '';
+  input.disabled = level === 'off';
+  let previous = level;
+  bindCustomChoice(sel, custom, level, () => {
+    const next = sel.value || custom.value.trim();
+    input.disabled = next === 'off';
+    if (input.disabled) input.value = '';
+    else if (!input.value || input.value === previous) input.value = next;
+    previous = next;
+  });
   const del = el('button', '', '删除');
   del.onclick = () => row.remove();
   row.appendChild(sel);
+  row.appendChild(custom);
   row.appendChild(input);
   row.appendChild(del);
   box.appendChild(row);
@@ -148,65 +171,77 @@ function renderReasonRows(efforts) {
     $('#apiModelReasonState').textContent = '未启用';
     return;
   }
-  Object.entries(efforts).forEach(([level, value]) => addReasonRow(level, value));
+  Object.entries(efforts).forEach(([level, value]) => {
+    if (level !== 'default') addReasonRow(level, value);
+  });
   if (!box.children.length) addReasonRow('off', null);
   $('#apiModelReasonState').textContent = '已启用';
 }
 
 function readReasonRows() {
-  const out = {};
+  const out = Object.create(null);
   $('#apiModelReasonRows').querySelectorAll('.reasonrow').forEach(row => {
-    const level = row.querySelector('select').value;
-    const input = row.querySelector('input');
-    if (!level) return;
-    out[level] = input.value.trim() ? input.value.trim() : null;
+    const level = row.querySelector('select').value || row.querySelector('.reason-name').value.trim();
+    if (!level) throw new Error('请填写自定义档位名称');
+    if (level === 'default') throw new Error('default 是供应商默认档位，请换一个名称');
+    if (Object.hasOwn(out, level)) throw new Error('档位名称重复：' + level);
+    out[level] = level === 'off' ? null : row.querySelector('.reason-value').value.trim() || null;
   });
+  if (!Object.keys(out).length) throw new Error('请添加档位，或取消启用推理等级');
   return out;
 }
 
 async function saveApiModel() {
   if (!API_EDIT_ID || !API_MODEL_SELECTED) return toast('先选择一个模型');
-  const efforts = $('#apiModelReason').checked ? readReasonRows() : {};
+  const outputField = $('#apiModelOutputField').value || $('#apiModelCustomOutputField').value.trim();
+  if (!outputField) return toast('请填写最大输出的请求字段名');
+  let efforts = null;
+  if ($('#apiModelReason').checked) {
+    try { efforts = readReasonRows(); }
+    catch (err) { return toast(err.message); }
+  }
   const modalities = [];
   if ($('#apiModelText').checked) modalities.push('text');
   if ($('#apiModelImage').checked) modalities.push('image');
   const override = {
     context: $('#apiModelContext').value.trim() || null,
     output: $('#apiModelOutput').value.trim() || null,
+    output_field: outputField,
     tool_use: $('#apiModelTool').value,
     input_modalities: modalities,
-    reasoning_efforts: $('#apiModelReason').checked ? efforts : null,
+    reasoning_efforts: efforts,
   };
   if (!override.input_modalities.length) return toast('至少选择一种输入类型');
-  const r = await api('openai/model', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_id: API_EDIT_ID, model: API_MODEL_SELECTED, override }),
-  });
-  if (!r.ok) return toast('保存失败：' + (r.error || '未知错误'));
-  API_MODEL_OVERRIDES = (r.overrides || {});
-  const item = OPENAI_APIS.find(a => a.id === API_EDIT_ID);
-  if (item) item.models = r.models || item.models;
-  renderApiModels(item ? item.models : []);
-  await loadChatConfigs();
-  await loadAgentConfigs();
-  toast('模型设置已保存');
+  return persistApiModel(override);
 }
 
-async function resetApiModel() {
-  if (!API_EDIT_ID || !API_MODEL_SELECTED) return toast('先选择一个模型');
+function resetApiModel() {
+  return persistApiModel(null);
+}
+
+async function persistApiModel(override) {
+  const apiId = API_EDIT_ID;
+  const modelName = API_MODEL_SELECTED;
+  if (!apiId || !modelName) return toast('先选择一个模型');
   const r = await api('openai/model', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_id: API_EDIT_ID, model: API_MODEL_SELECTED, override: {} }),
+    body: JSON.stringify({ api_id: apiId, model: modelName, override: override || {} }),
   });
-  if (!r.ok) return toast('恢复失败：' + (r.error || '未知错误'));
-  API_MODEL_OVERRIDES = (r.overrides || {});
-  const item = OPENAI_APIS.find(a => a.id === API_EDIT_ID);
-  if (item) item.models = r.models || item.models;
-  const model = (item ? item.models : []).find(m => m.name === API_MODEL_SELECTED);
-  if (model) selectApiModel(model);
+  if (!r.ok) return toast((override ? '保存失败：' : '恢复失败：') + (r.error || '未知错误'));
+  const item = OPENAI_APIS.find(a => a.id === apiId);
+  if (item) {
+    item.models = r.models || item.models;
+    item.model_overrides = r.overrides || {};
+    if (apiId === API_EDIT_ID) {
+      API_MODEL_OVERRIDES = item.model_overrides;
+      const model = item.models.find(m => m.name === modelName);
+      if (!override && model && API_MODEL_SELECTED === modelName) selectApiModel(model, false);
+      else renderApiModels(item.models);
+    }
+  }
   await loadChatConfigs();
   await loadAgentConfigs();
-  toast('已恢复检测值');
+  toast(override ? '模型设置已保存' : '已恢复检测值');
 }
 
 function apiFillForm(item) {

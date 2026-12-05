@@ -285,6 +285,8 @@ Install Codex CLI under the account that starts the WebUI and sign in with `code
 
 Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history and displays the answer when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are available in the local console.
 
+WebUI starts Codex generation over HTTPS streaming so each new process skips the WebSocket handshake and fallback delay. This setting applies only to generation processes launched by WebUI. Codex selects the service endpoint for the active sign-in method. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
+
 Open **CLI → 日志 (Logs)** to inspect startup checks, manual checks and individual Chat, Agent or QQ calls. The view follows the latest call by default. Pick a call from the menu to follow its output and exit status separately. Progress updates redraw in place. Login checks show only the result to protect account information. WebUI keeps running calls and the latest 24 finished calls in memory, with up to 1,048,576 characters per call. History survives page refreshes and starts fresh when WebUI restarts.
 
 Use the **Chat** tab:
@@ -1368,6 +1370,12 @@ model row on the API tab to override its context, maximum output, tool capabilit
 and reasoning levels; overrides are stored in `.cache/openai_model_overrides.json` and are not
 overwritten by later detection. `GET /models` does not consume completion tokens, but it is still
 an HTTP request and may count toward rate limits.
+
+Under **API → Model settings**, the output field name defaults to `max_tokens`. Select
+`max_completion_tokens` if the provider requests it, or choose **Custom…** and enter its top-level
+field name. Enter the token count under **Maximum output**. Reasoning levels also offer **Custom…**.
+For example, name a level “Deep thinking” and enter `high` as its API value. After saving, choosing
+“Deep thinking” in Chat, Agent, or a QQ session sends `"reasoning_effort": "high"`.
 
 Definitions live in `.cache\openai_apis.json`; detection results live in
 `.cache\openai_status.json`. **Only the environment variable name is stored, not the Key.** Set the

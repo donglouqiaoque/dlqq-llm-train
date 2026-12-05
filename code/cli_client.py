@@ -115,11 +115,23 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log):
     instructions = "Answer the latest user message using the supplied conversation history."
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
         answer = Path(folder) / "answer.txt"
+        # 内置 openai 提供方不能覆盖传输设置。单独声明 HTTP/SSE 提供方，
+        # 由 Codex 根据登录方式选择默认端点，避免每个临时进程先重试 WebSocket。
         args = [executable, "exec", "--ephemeral", "--skip-git-repo-check",
                 "--ignore-user-config", "--sandbox", "read-only", "--json",
+                "-c", 'model_provider="webui_https"',
+                "-c", 'model_providers.webui_https={name="OpenAI", wire_api="responses", '
+                      'requires_openai_auth=true, supports_websockets=false, '
+                      'env_http_headers={OpenAI-Organization="OPENAI_ORGANIZATION", OpenAI-Project="OPENAI_PROJECT"}}',
                 "-c", 'web_search="disabled"', "-o", str(answer)]
         if model:
             args.extend(["--model", model])
+            # 具名模型来自启动检测的内置目录，复用完整元数据以跳过远程目录刷新。
+            bundled = _codex_bundled_catalog
+            if bundled and bundled[0] == executable:
+                catalog_path = Path(folder) / "models.json"
+                catalog_path.write_text(bundled[1], encoding="utf-8")
+                args.extend(["-c", "model_catalog_json=" + json.dumps(str(catalog_path), ensure_ascii=False)])
         if effort:
             args.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
         for feature in ("shell_tool", "unified_exec", "apps", "plugins", "hooks",
@@ -183,6 +195,7 @@ def _codex_login_status(executable):
 
 
 def _codex_models(executable):
+    global _codex_bundled_catalog
     # 使用当前安装版本自带的目录，环境检测不发起模型请求。
     with cli_logs.call("Codex · debug models --bundled") as log:
         code, output = _run_logged([executable, "debug", "models", "--bundled"], log,
@@ -201,12 +214,14 @@ def _codex_models(executable):
                    if re.fullmatch(r"[a-z]+", v.get("effort") or "")]
         out.append({"model": slug, "title": title, "context": row.get("context_window"),
                     "thinking": {"supported": bool(efforts), "values": efforts}})
+    _codex_bundled_catalog = (executable, output)
     return out
 
 
 ADAPTERS = {"cli:codex": ("Codex", _codex_path, _codex_reply, _codex_login_status,
                           _codex_models)}
 _catalog = None
+_codex_bundled_catalog = None
 _catalog_lock = threading.Lock()
 
 

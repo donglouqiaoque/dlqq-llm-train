@@ -131,19 +131,26 @@ def save_openai_status(status):
 
 
 def load_model_overrides():
-    try:
-        with open(OPENAI_MODEL_OVERRIDES_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return openai_client.load_model_overrides(OPENAI_MODEL_OVERRIDES_FILE)
 
 
-def save_model_overrides(data):
+def save_model_override(api_id, model_name, override):
     ensure_cache_dir()
     with MCP_LOCK:
-        with open(OPENAI_MODEL_OVERRIDES_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        data = load_model_overrides()
+        models = data.get(api_id)
+        if not isinstance(models, dict):
+            models = {}
+        if override:
+            models[model_name] = override
+            data[api_id] = models
+        else:
+            models.pop(model_name, None)
+        if not models:
+            data.pop(api_id, None)
+        if not _write_json_atomic(OPENAI_MODEL_OVERRIDES_FILE, data):
+            raise OSError("无法保存模型设置")
+        return models
 
 
 def _override_int(value):
@@ -167,7 +174,9 @@ def _override_int(value):
 
 def apply_model_overrides(api, models):
     """把用户对模型的手工值合入检测结果，手工值不再被自动检测覆盖。"""
-    overrides = load_model_overrides().get(api.get("id") or "", {})
+    overrides = api.get("model_overrides")
+    if overrides is None:
+        overrides = load_model_overrides().get(api.get("id") or "", {})
     out = []
     for raw in models:
         model = dict(raw)
@@ -188,11 +197,11 @@ def apply_model_overrides(api, models):
                         if str(x) in ("text", "image")]
                 if vals:
                     model["input_modalities"] = list(dict.fromkeys(vals))
-            if isinstance(ov.get("reasoning_efforts"), dict):
-                model["reasoning_efforts"] = {
-                    str(k): (None if v is None else str(v))
-                    for k, v in ov["reasoning_efforts"].items()
-                }
+            if "reasoning_efforts" in ov:
+                efforts = ov["reasoning_efforts"]
+                model["reasoning_efforts"] = efforts
+                model["thinking"] = dict(model.get("thinking") or {},
+                                         supported=bool(efforts), values=list(efforts or {}))
         out.append(model)
     return out
 
@@ -288,7 +297,8 @@ def public_openai_api(api):
     out["models"] = apply_model_overrides(api, base)
     out["ok"] = bool(st.get("ok"))
     out["error"] = st.get("error") or ""
-    out["model_overrides"] = load_model_overrides().get(api["id"]) or {}
+    if "model_overrides" not in out:
+        out["model_overrides"] = load_model_overrides().get(api["id"]) or {}
     return out
 
 
@@ -313,13 +323,15 @@ def openai_models_for(api):
     return apply_model_overrides(api, base)
 
 
-def _thinking_level(value):
-    """把旧布尔值或思考等级统一成 default/off/low/medium/high。
+def _thinking_level(value, info=None):
+    """优先使用模型已配置的档位名，再解析预设等级与旧布尔值。
 
     `default` 表示不传思考参数，交给服务端默认行为；`off` 才是显式关闭。
     """
     if isinstance(value, bool):
         return "medium" if value else "off"
+    if isinstance(value, str) and value in ((info or {}).get("reasoning_efforts") or {}):
+        return value
     text = str(value or "").strip().lower()
     if text in ("", "default", "auto"):
         return "default"

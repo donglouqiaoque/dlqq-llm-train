@@ -618,9 +618,10 @@ $('#apiModelReason').onchange = () => {
   }
 };
 $('#btnApiModelAddReason').onclick = () => {
-  const used = [...$('#apiModelReasonRows').querySelectorAll('select')].map(s => s.value);
-  const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-  const level = levels.find(v => !used.includes(v)) || 'low';
+  $('#apiModelReason').checked = true;
+  const used = [...$('#apiModelReasonRows').children].map(row =>
+    row.querySelector('select').value || row.querySelector('.reason-name').value.trim());
+  const level = API_REASON_LEVELS.find(v => !used.includes(v)) || '';
   addReasonRow(level, level === 'off' ? null : level);
 };
 $('#btnMcpNew').onclick = () => {

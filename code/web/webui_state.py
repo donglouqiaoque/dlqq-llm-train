@@ -10,6 +10,7 @@ import threading
 import time
 
 import common
+import openai_client
 
 ROOT = common.find_root()
 WEB_DIR = os.path.join(ROOT, "web")
@@ -34,7 +35,7 @@ MCP_STATUS_LOCK = threading.RLock()
 OPENAI_CONFIG_FILE = os.path.join(CACHE_DIR, "openai_apis.json")
 OPENAI_STATUS_FILE = os.path.join(CACHE_DIR, "openai_status.json")
 OPENAI_MODEL_OVERRIDES_FILE = os.path.join(CACHE_DIR,
-                                           "openai_model_overrides.json")
+                                           openai_client.MODEL_OVERRIDES_FILENAME)
 WORKSPACE_FILE = os.path.join(CACHE_DIR, "workspaces.json")
 LEGACY_WORKSPACE_FILE = os.path.join(CACHE_DIR, "workspace.json")
 SESSIONS_DIR = CACHE_DIR

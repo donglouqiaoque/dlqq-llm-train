@@ -18,6 +18,8 @@
 
 CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
 
+`_codex_reply` 用进程级 `-c` 参数选择 `webui_https` 提供方。其 `supports_websockets=false` 让 Responses 请求直接走 HTTPS/SSE，`requires_openai_auth=true` 复用 Codex 登录。省略 `base_url` 以保留 CLI 按登录方式选择端点的行为。具名模型通过 `model_catalog_json` 使用同一可执行文件检测时返回的完整内置目录，旧版默认模型会话继续由 CLI 选择模型。
+
 1. **技术栈固定**：Python 3.11+ / PyTorch 2.x / transformers。后端允许 `torch`、`numpy`、
    `transformers` 三个第三方库，其余一律标准库；前端以原生 HTML/CSS/JS 为主，
    **前端允许的本地第三方库**：`web/libs/` 中的 `xterm.js`（MIT）、`marked`（MIT）、
@@ -270,7 +272,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/openai/configs` | 保存 API 配置到 `.cache/openai_apis.json`，并立即检测模型 |
 | POST | `/api/openai/detect` | 启动时检测全部已保存 API 的 `/models`，结果写入 `.cache/openai_status.json` |
 | POST | `/api/openai/test` | 只检测当前选中的 API（草稿也可）；已保存配置同时更新状态并返回模型/思考能力 |
-| POST | `/api/openai/model` | 保存单个模型的手工能力覆盖（上下文、输出、工具、输入类型、思考档位） |
+| POST | `/api/openai/model` | 保存单个模型的上下文、最大输出、输出字段名、工具能力、输入类型和思考档位映射 |
 | GET | `/api/sessions` | 会话列表；`?id=` 返回单个会话；`?id=&history_page=1&history_turns=5&history_before=<n>` 只返回最近 5 个用户轮次及 `history_total` / `history_start` / `history_has_more` / 用户轮次 `history_outline`（也兼容旧的 `history_limit=<消息条数>`）；`?kind=chat\|agent&workspace=` 过滤；Agent 会话带 `running` 表示后端仍有轮次在后台执行 |
 | POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区、排队消息 `queue`）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选，`mcp_available_tools` 保存上次看到的完整工具目录用于判断新增/移除；`tool_snapshot` 是后端专用工具声明快照，普通保存不能覆盖；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
 | POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/dsh_imports/<会话>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
@@ -392,12 +394,16 @@ Ollama 配置的聊天超时为 600 秒，其他供应商为 300 秒；Ollama �
 模型能力采用“自动检测 + 手工覆盖”：
 
 - 上下文、最大输出：检测不到时界面显示“未知（供应商默认）”，内部使用保守预算；
+- 每个 API 模型的 `output_field` 指定输出预算的顶层请求字段。WebUI 默认发送
+  `max_tokens`，可选 `max_completion_tokens` 或自定义名称。流式对话、Agent、QQ、
+  上下文摘要和 RAG 的对话请求在发送时使用同一套字段映射。
 - 工具能力：`tool_use` 为 `native` / `none` / `unknown`，不再按模型名猜；
   Agent 允许 `native` 和 `unknown`，只隐藏明确 `none`；
 - 输入类型：`input_modalities` 至少 `text`，可增加 `image`；
 - 思考：`reasoning_efforts` 是“档位 → API 参数值”的映射，`off` 为 `null`；
   界面另提供 `default`（Default，不传任何思考参数），与显式 `off` 区分；
   未知模型不再伪造四档。
+  自定义档位保留名称的大小写，对话、Agent 和 QQ 按名称查找对应的 API 参数值。
 
 API 页点击模型行可手工覆盖上述字段，保存在 `.cache/openai_model_overrides.json`，
 自动检测不会覆盖手工值。上下文上限从 `/models` 的 `context_length` / `context_window` /

@@ -219,8 +219,15 @@
       <div class="row">
         <label>上下文</label>
         <input id="apiModelContext" placeholder="留空 = 供应商默认" style="width:140px">
-        <label>最大输出</label>
+        <label for="apiModelOutput">最大输出</label>
         <input id="apiModelOutput" placeholder="留空 = 供应商默认" style="width:140px">
+        <label for="apiModelOutputField">输出字段名</label>
+        <select id="apiModelOutputField">
+          <option>max_tokens</option>
+          <option>max_completion_tokens</option>
+          <option value="">自定义…</option>
+        </select>
+        <input id="apiModelCustomOutputField" type="text" aria-label="自定义输出字段名" placeholder="输入请求字段名" hidden>
       </div>
       <div class="row">
         <label>工具</label>
@@ -241,7 +248,7 @@
       </div>
       <div id="apiModelReasonRows"></div>
       <div class="muted" style="padding:0 2px 8px">
-        档位是界面名称，API 参数值会写入 reasoning_effort。Off 不发送参数。
+        选择“自定义…”可以输入档位名称。右侧的 API 参数值写入 reasoning_effort，off 省略该字段。
       </div>
     </div>
     <div class="muted" style="padding:0 2px 8px">

@@ -23,6 +23,7 @@ import urllib.request
 
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 VERSION_RE = re.compile(r"/v\d+(?:\.\d+)?$")
+MODEL_OVERRIDES_FILENAME = "openai_model_overrides.json"
 
 
 class OpenAIError(RuntimeError):
@@ -64,6 +65,15 @@ def normalize_api(item, fallback_id=""):
     }
 
 
+def load_model_overrides(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def load_apis(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -71,10 +81,15 @@ def load_apis(path):
     except (OSError, ValueError):
         return []
     items = data.get("apis") if isinstance(data, dict) else data
+    overrides_path = os.path.join(os.path.dirname(path), MODEL_OVERRIDES_FILENAME)
+    overrides = load_model_overrides(overrides_path)
     out = []
     for i, item in enumerate(items if isinstance(items, list) else []):
         try:
-            out.append(normalize_api(item, f"api-{i + 1}"))
+            api = normalize_api(item, f"api-{i + 1}")
+            models = overrides.get(api["id"])
+            api["model_overrides"] = models if isinstance(models, dict) else {}
+            out.append(api)
         except ValueError:
             continue
     return out
@@ -245,6 +260,14 @@ def chat_timeout(api):
 
 def open_chat(api, payload, timeout=DEFAULT_CHAT_TIMEOUT):
     """返回 (connection, response)，调用方负责 close。"""
+    override = (api.get("model_overrides") or {}).get(payload.get("model"))
+    field = override.get("output_field") if isinstance(override, dict) else None
+    if field and ("max_tokens" in payload or "max_completion_tokens" in payload):
+        budget = payload.get(field, payload.get("max_completion_tokens", payload.get("max_tokens")))
+        payload = dict(payload)
+        payload.pop("max_tokens", None)
+        payload.pop("max_completion_tokens", None)
+        payload[field] = budget
     url = chat_url(api)
     conn, path = _connection(url, timeout)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

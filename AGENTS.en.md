@@ -18,6 +18,8 @@ Startup and manual detection use `GET /api/cli` to check executable discovery, l
 
 Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
+`_codex_reply` selects the `webui_https` provider through per-process `-c` overrides. Setting `supports_websockets=false` starts Responses requests over HTTPS/SSE. Setting `requires_openai_auth=true` uses the existing Codex login. Leave `base_url` unset so the CLI selects the endpoint for the active sign-in method. Named models use `model_catalog_json` with the full bundled catalog read from the same executable during detection. Legacy default-model sessions keep CLI model selection.
+
 1. **Fixed stack**: Python 3.11+ / PyTorch 2.x / transformers. The backend may use `torch`, `numpy`
    and `transformers`; everything else is stdlib. The frontend may use these local libraries under
    `web/libs/`: `xterm.js` (MIT), `marked` (MIT), `DOMPurify` (Apache-2.0 / MPL-2.0), and
@@ -313,7 +315,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/openai/configs` | save API configs to `.cache/openai_apis.json` and detect models immediately |
 | POST | `/api/openai/detect` | detect `/models` for every saved API at startup; result saved to `.cache/openai_status.json` |
 | POST | `/api/openai/test` | detect only the selected API (draft allowed); saved configs also update status and return model/thinking capability |
-| POST | `/api/openai/model` | save one model's manual capability overrides (context, output, tools, input types, reasoning levels) |
+| POST | `/api/openai/model` | save one model's context, output limit, output field name, tool capability, input types and reasoning level mappings |
 | GET | `/api/sessions` | session list; `?id=` returns one; `?id=&history_page=1&history_turns=5&history_before=<n>` returns the latest 5 user turns plus `history_total` / `history_start` / `history_has_more` / user-turn `history_outline` (legacy `history_limit=<messages>` is still accepted); `?kind=chat\|agent&workspace=` filters; Agent sessions include `running` while a backend turn continues in the background |
 | POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace, queued messages `queue`); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list, `mcp_tools` stores each server's tool selection, and `mcp_available_tools` stores the last complete catalog for addition/removal detection; `tool_snapshot` is a backend-only tool-declaration snapshot that ordinary saves must not overwrite; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
 | POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/dsh_imports/<session>/media` and served lazily by `GET /session-media/<session>/<file>` |
@@ -442,12 +444,17 @@ Model capability uses automatic detection plus manual overrides:
 
 - Context and maximum output: when detection is missing the UI shows "unknown (provider default)"
   while a conservative internal budget is used;
+- Each API model can set `output_field` to the top-level request key for its output budget.
+  The WebUI defaults to `max_tokens`. The selector also offers `max_completion_tokens`
+  and a custom name. Streaming chat, Agent, QQ, context summaries and RAG chat requests
+  share the mapping when sending a request.
 - Tool capability: `tool_use` is `native` / `none` / `unknown`, never guessed from the model name;
   Agent allows `native` and `unknown`, hiding only explicit `none`;
 - Input types: `input_modalities` contains at least `text`, optionally `image`;
 - Thinking: `reasoning_efforts` maps a level to its actual API value; `off` is `null`;
   the UI also offers `default` (Default, sends no thinking parameter) and keeps it distinct from
   an explicit `off`; unknown models get no fabricated four-level list.
+  Custom level names retain their case. Chat, Agent and QQ look up the API value by that name.
 
 Clicking a model row on the API tab overrides these fields in
 `.cache/openai_model_overrides.json`; later detection does not overwrite manual values. Context is

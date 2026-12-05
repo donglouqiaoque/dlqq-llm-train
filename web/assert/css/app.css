@@ -717,7 +717,7 @@
   #api .modelcard input[type="number"] { background:#0b1017; color:var(--fg);
                                          border:1px solid #3b4a60; border-radius:7px;
                                          padding:5px 8px; }
-  #api .reasonrow { display:flex; align-items:center; gap:7px; margin:5px 0; }
+  #api .reasonrow { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:5px 0; }
   #api .reasonrow select { width:130px; }
   #api .reasonrow input { flex:1 1 180px; min-width:100px; }
   #api .reasonrow button { padding:3px 8px; }
