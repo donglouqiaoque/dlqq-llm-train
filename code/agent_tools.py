@@ -15,6 +15,7 @@ import re
 import time
 
 import common
+import cli_client
 import openai_client
 import ragflow_client
 
@@ -86,10 +87,10 @@ DEFINITIONS = [
         "function": {
             "name": LLM_TOOL_NAME,
             "description": (
-                "使用 RAG 页选择的 API 大模型先改写检索问题，再检索 RAGFlow "
+                "使用 RAG 页选择的大模型先改写检索问题，再检索 RAGFlow "
                 "知识库；适合用户问题较口语化、需要模型优化检索词时使用。"
                 "返回前会用模型复核片段，过滤只共享关键词但主题不同的结果；"
-                "需要先在 RAG 页选择并保存用于检索的大模型。"
+                "需要先在 RAG 页选择并保存用于检索的 API 或 CLI 大模型。"
             ),
             "parameters": {
                 "type": "object",
@@ -160,10 +161,17 @@ def names():
 
 
 def _api_for_model(model_name):
-    """把 api:<api_id>/<model> 解析成 openai_client 的 API 配置。"""
+    """解析 RAG 选择的大模型。
+
+    ``api:<id>/<model>`` 返回 OpenAI 配置和上游模型名；``cli:<provider>/<model>``
+    返回 ``(None, 原模型名)``，由 _chat_text 走 CLI 适配器。
+    """
     raw = str(model_name or "").strip()
+    if raw.startswith("cli:"):
+        cli_client.model_info(raw)
+        return None, raw
     if not raw.startswith("api:"):
-        raise ValueError("RAG 页选择的大模型不是 API 模型")
+        raise ValueError("RAG 页选择的大模型不是 API 或 CLI 模型")
     rest = raw[4:]
     if "/" not in rest:
         raise ValueError("RAG 页选择的大模型格式不合法")
@@ -219,7 +227,12 @@ def _thinking_payload(api, model, level):
 
 
 def _chat_text(api, model, messages, max_tokens=512, thinking=""):
-    """调用一次非流式 OpenAI 兼容聊天，返回纯文本。"""
+    """调用一次非流式聊天，返回纯文本；API 与 CLI 模型共用。"""
+    raw_model = str(model or "")
+    if api is None or raw_model.startswith("cli:"):
+        result = cli_client.reply(
+            raw_model, messages, [], lambda: False, thinking, source="RAG")
+        return str((result or {}).get("content") or "").strip()
     payload = {
         "model": model,
         "messages": messages,
@@ -262,7 +275,7 @@ def _chat_text(api, model, messages, max_tokens=512, thinking=""):
 
 
 def _rewrite_query(api, model, question, thinking=""):
-    """让 API 大模型把问题改写成一条检索查询。"""
+    """让 API/CLI 大模型把问题改写成一条检索查询。"""
     text = _chat_text(api, model, [
         {"role": "system", "content": (
             "你是知识库检索查询改写器。把用户问题改写成一条简洁、具体、"
@@ -523,7 +536,7 @@ def _llm_retrieve_impl(question, dataset_ids=None, top_k=None, model=None,
     if needs_llm:
         if not model_name:
             raise ValueError(
-                "RAG 页尚未选择用于检索的 API 大模型；请先在 RAG 页选择并保存")
+                "RAG 页尚未选择用于检索的大模型；请先在 RAG 页选择并保存")
         api, upstream = _api_for_model(model_name)
 
     query = ""
@@ -776,7 +789,7 @@ def execute(name, args):
                     top_k=args.get("top_k"), cfg=cfg, source="agent")
             except openai_client.OpenAIError as e:
                 return f"大模型检索失败：{e}", True
-            except (ValueError, ragflow_client.RAGFlowError, OSError) as e:
+            except (ValueError, RuntimeError, ragflow_client.RAGFlowError, OSError) as e:
                 return f"大模型检索失败：{type(e).__name__}: {e}", True
             return json.dumps(result, ensure_ascii=False, indent=2), False
         if name == "ragflow_search":

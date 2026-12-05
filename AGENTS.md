@@ -14,7 +14,7 @@
 
 ## 一、硬性规则（必须遵守）
 
-本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。三个模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。桥接服务不发布 CLI。
+本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。各模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。桥接服务也会发布已检测的 CLI 模型。
 
 CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
 
@@ -145,7 +145,7 @@ code/                   所有 Python
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
   chat.py               对话核心：ChatSession（load / reply_stream / set_params）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
-  http_server.py        OpenAI 兼容桥接服务（本地模型 + API 代理）
+  http_server.py        OpenAI 兼容桥接服务（本地模型 + API / CLI 代理）
   ollama_client.py      Ollama 原生元数据辅助（只用于 API 配置的能力补齐）
   openai_client.py      OpenAI 兼容客户端（Base URL、Key、SSE、tools、embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP、工具 schema、tools/call）
@@ -262,8 +262,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
-| GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API 的对话模型（带 backend 标记） |
-| GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API 的对话 / 嵌入模型 |
+| GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话模型（带 backend 标记） |
+| GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |
 | POST | `/api/mcp/configs` | 保存 MCP 服务器配置到 `.cache/mcp_servers.json` |
 | POST | `/api/mcp/test` | 连接 MCP 服务器并返回 tools/list |
@@ -289,8 +289,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
 | POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/ragflow.json`（不保存 Key 本身） |
 | POST | `/api/rag/test` | 连接 RAGFlow 并返回 `/api/v1/datasets` 知识库列表；请求体可带草稿配置，API Key 从进程环境变量读取 |
-| GET | `/api/rag/models` | RAG 页「大模型检索」下拉用：返回可用的 OpenAI 兼容 API 对话模型（不返回 Key） |
-| POST | `/api/rag/llm_retrieve` | 按工作流用指定 API 大模型改写/复核检索结果，再调用 RAGFlow 检索并返回命中片段；不生成回答、不写入会话；每次调用写一条流程日志 |
+| GET | `/api/rag/models` | RAG 页「大模型检索」下拉用：返回可用的 OpenAI 兼容 API / CLI 对话模型（不返回 Key） |
+| POST | `/api/rag/llm_retrieve` | 按工作流用指定 API / CLI 大模型改写/复核检索结果，再调用 RAGFlow 检索并返回命中片段；不生成回答、不写入会话；每次调用写一条流程日志 |
 | GET | `/api/rag/logs` | 返回最近的大模型检索流程日志（`limit` 可选），供 RAG 页「日志」页签展示 |
 | POST | `/api/rag/logs/clear` | 清空 RAG 检索流程日志 |
 | GET | `/api/rag/probe` | 探测 RAGFlow 环境变量、地址和知识库连通性，返回 `datasets` 名称/ID 列表，更新环境页缓存的 RAGFlow 状态；WebUI 启动和 RAG 页手动检测使用 |
@@ -388,7 +388,9 @@ embeddings 请求。配置保存在 `.cache/openai_apis.json`，只保存 `name`
 模型不由配置指定：WebUI 启动时和 API 页手动检测都会请求 `/models`（不消耗生成 Token），
 Ollama 配置还会用 `/api/show` 补齐类型、工具、思考和上下文。每个模型用
 `api:<配置id>/<模型>` 作为 id，类型分为 `chat` / `embedding`；Chat/Agent 只用 chat，
-服务页两者都列。API 模型由桥接服务代理 `/v1/chat/completions` 和 `/v1/embeddings`。
+服务页两者都列。API 模型由桥接服务代理 `/v1/chat/completions` 和 `/v1/embeddings`；
+CLI 模型也出现在服务页和 `/v1/models`，由桥接服务调用 `cli_client.reply`，只返回最终文本，
+不支持工具调用。RAG 的大模型改写/复核同时支持 API 和 CLI。
 Ollama 配置的聊天超时为 600 秒，其他供应商为 300 秒；Ollama 长时间思考不应被 300 秒误断开。
 
 模型能力采用“自动检测 + 手工覆盖”：
@@ -444,7 +446,7 @@ Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做
 **Agent 内置工具**：`agent_tools.py` 定义不依赖 MCP 的 RAGFlow 工具
 `ragflow_list_datasets` / `ragflow_search` / `ragflow_llm_search`。WebUI 进程能读到 RAGFlow
 API Key 环境变量时，前端工具列表会显示这些工具，默认全选，可单独关闭；工具列表由输入区按钮以全屏面板打开，
-内置工具和 MCP 工具在同一面板里分别开关。`ragflow_llm_search` 使用 RAG 页保存的 API 大模型
+内置工具和 MCP 工具在同一面板里分别开关。`ragflow_llm_search` 使用 RAG 页保存的大模型
 （`ragflow.json` 的 `llm_model`）先改写问题再检索；检索时同时使用原问题和改写查询，按
 最低相似度过滤片段，再让模型复核片段主题并优先排序复核选中的片段；复核不会丢弃原始召回，
 复核未选中任何片段时默认回退原始召回，工作流可关闭回退进入严格模式。最低相似度默认 0.3，

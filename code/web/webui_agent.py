@@ -1712,7 +1712,7 @@ def list_chat_configs(include_api=True):
 
 
 def list_service_configs():
-    """服务页下拉用：本地配置 + OpenAI 兼容 API 的对话 / 嵌入模型。"""
+    """服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型。"""
     out = []
     for c in common.chat_configs(ROOT):
         out.append({"name": c["name"], "model": c["model"],
@@ -1728,6 +1728,20 @@ def list_service_configs():
                         "context_default": bool(model.get("context_default", True)),
                         "output": model.get("output") or 256000,
                         "output_default": bool(model.get("output_default", True))})
+    for model in cli_client.models():
+        out.append({
+            "name": model["name"],
+            "model": model.get("model") or "",
+            "label": model.get("label") or model["name"],
+            "backend": "cli",
+            "kind": "chat",
+            "context": model.get("context") or 1000000,
+            "context_default": not model.get("context"),
+            "output": model.get("output") or 256000,
+            "output_default": True,
+            "tool_use": model.get("tool_use") or "unknown",
+            "thinking": model.get("thinking") or {},
+        })
     return out
 
 

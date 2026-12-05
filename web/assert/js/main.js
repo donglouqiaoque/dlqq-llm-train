@@ -1167,12 +1167,35 @@ window.addEventListener('resize', () => {
   SIDE_WAS_NARROW = narrow;
 });
 
-async function startupDetect() {
+function dismissBootMask() {
   const mask = $('#bootMask');
+  if (!mask || mask._dismissed) return;
+  mask._dismissed = true;
+  mask.classList.add('hide');
+  setTimeout(() => mask.remove(), 260);
+}
+
+async function startupDetect() {
   const statusEl = $('#bootStatus');
   const progressEl = $('#bootProgress');
+  const skipBtn = $('#btnBootSkip');
   const total = 5;
   let done = 0;
+  let skipped = false;
+  let resolveSkip = null;
+  const skipPromise = new Promise(resolve => {
+    resolveSkip = () => {
+      skipped = true;
+      resolve();
+    };
+  });
+  if (skipBtn) {
+    skipBtn.onclick = () => {
+      if (statusEl) statusEl.textContent = '已跳过检测';
+      if (resolveSkip) resolveSkip();
+      dismissBootMask();
+    };
+  }
   const renderProgress = () => {
     if (progressEl) {
       progressEl.textContent = `已检测 ${done}/${total} 项，还剩 ${total - done} 项`;
@@ -1193,18 +1216,23 @@ async function startupDetect() {
   try {
     ENV_DETECTED = true;
     renderProgress();
-    await runStep('项目 Python 环境', () => refreshEnv(true));
-    await runStep('RAGFlow（知识库列表）', () => detectRagflowEnv());
-    await runStep('MCP 服务器', () => detectMcpServers());
-    await runStep('API 模型', () => detectOpenAIApis());
-    await runStep('CLI 环境和模型', () => detectCli(false));
-    if (statusEl) statusEl.textContent = '检测完成';
-    await new Promise(resolve => setTimeout(resolve, 150));
-  } finally {
-    if (mask) {
-      mask.classList.add('hide');
-      setTimeout(() => mask.remove(), 260);
+    const steps = [
+      ['项目 Python 环境', () => refreshEnv(true)],
+      ['RAGFlow（知识库列表）', () => detectRagflowEnv()],
+      ['MCP 服务器', () => detectMcpServers()],
+      ['API 模型', () => detectOpenAIApis()],
+      ['CLI 环境和模型', () => detectCli(false)],
+    ];
+    for (const [label, fn] of steps) {
+      if (skipped) break;
+      await Promise.race([runStep(label, fn), skipPromise]);
     }
+    if (!skipped && statusEl) {
+      statusEl.textContent = '检测完成';
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+  } finally {
+    dismissBootMask();
   }
 }
 

@@ -14,7 +14,7 @@
 
 ## 1. Hard rules
 
-Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Chat, Agent and QQ use the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The bridge excludes CLI adapters.
+Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Model menus share the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The bridge also exposes detected CLI models.
 
 Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
@@ -176,7 +176,7 @@ code/                   all Python
   train.py              training (data pipeline + model + loop + sampling)
   chat.py               chat core: ChatSession (load / reply_stream / set_params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
-  http_server.py        OpenAI-compatible bridge (local models + API proxy)
+  http_server.py        OpenAI-compatible bridge (local models + API / CLI proxy)
   ollama_client.py      Ollama native metadata helper (API-config capability enrichment)
   openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
@@ -305,8 +305,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
 | GET | `/api/configs` | config list with parsed key/values |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
-| GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs (with backend tag) |
-| GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs |
+| GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs and CLI (with backend tag) |
+| GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |
 | POST | `/api/mcp/configs` | save MCP server definitions to `.cache/mcp_servers.json` |
 | POST | `/api/mcp/test` | connect to an MCP server and return `tools/list` |
@@ -332,8 +332,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
 | POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/ragflow.json` (never the key itself) |
 | POST | `/api/rag/test` | connect to RAGFlow and return the `/api/v1/datasets` list; a draft config is allowed and the API key is read from the process environment |
-| GET | `/api/rag/models` | models for the RAG tab's LLM-retrieval selector: available OpenAI-compatible chat models (never returns keys) |
-| POST | `/api/rag/llm_retrieve` | run the configured retrieval workflow, using the selected API model for rewrite/review and RAGFlow for retrieval; no answer generation and no chat-history writes; every call appends a flow log |
+| GET | `/api/rag/models` | models for the RAG tab's LLM-retrieval selector: available OpenAI-compatible API / CLI chat models (never returns keys) |
+| POST | `/api/rag/llm_retrieve` | run the configured retrieval workflow, using the selected API / CLI model for rewrite/review and RAGFlow for retrieval; no answer generation and no chat-history writes; every call appends a flow log |
 | GET | `/api/rag/logs` | return recent LLM-retrieval flow logs (`limit` optional) for the RAG tab's Logs pane |
 | POST | `/api/rag/logs/clear` | clear the RAG retrieval flow logs |
 | GET | `/api/rag/probe` | probe the RAGFlow environment variable, address and dataset connectivity, return the `datasets` name/ID list, and refresh the cached RAGFlow status shown on the Environment page; used at WebUI startup and by the RAG tab's manual check |
@@ -506,7 +506,7 @@ the session JSON under `usage_totals` and survive reopening. Non-Ollama API stre
 `ragflow_list_datasets` / `ragflow_search` / `ragflow_llm_search`. When the WebUI process can read
 the RAGFlow API key environment variable, the tool list shows these tools (selected by default,
 individually toggleable); the composer tool button opens a full-screen panel containing both
-built-in and MCP tools. `ragflow_llm_search` uses the API model saved by the RAG tab
+built-in and MCP tools. `ragflow_llm_search` uses the API/CLI model saved by the RAG tab
 (`llm_model` in `ragflow.json`) to rewrite the question before retrieval; it searches with both the
 original question and the rewritten query, filters by a minimum similarity, then puts the reviewed
 chunks first without discarding the original recall. When the review selects no chunks it falls back

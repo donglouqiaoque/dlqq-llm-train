@@ -283,7 +283,7 @@ saved**. After training a sample is generated so you can see where the model sta
 
 Install Codex CLI under the account that starts the WebUI and sign in with `codex login`. The fifth startup check locates the executable, checks login status, and reads the visible entries from its installed catalog with `codex debug models --bundled`. The **CLI** provider menu currently lists **Codex**. Click **检测模型** (detect models) to refresh.
 
-Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history and displays the answer when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are available in the local console.
+Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history and displays the answer when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are also available in the Service bridge and RAG LLM retrieval.
 
 WebUI starts Codex generation over HTTPS streaming so each new process skips the WebSocket handshake and fallback delay. This setting applies only to generation processes launched by WebUI. Codex selects the service endpoint for the active sign-in method. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
 
@@ -812,7 +812,7 @@ code\                   all Python
   train.py              training (data pipeline + model + loop + sampling)
   chat.py               chat core: ChatSession (load / streaming reply / set params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
-  http_server.py        OpenAI-compatible bridge (local models + API proxy)
+  http_server.py        OpenAI-compatible bridge (local models + API / CLI proxy)
   ollama_client.py      Ollama native metadata helper (for API-config capability enrichment)
   openai_client.py      OpenAI-compatible API client (Base URL / env-var Key / SSE / embeddings)
   mcp_client.py         MCP client (STDIO / Streamable HTTP / tool schemas)
@@ -943,11 +943,14 @@ Press Stop to shut it down — exiting the tray icon also stops it.
 The service is OpenAI-compatible: `/v1/models`, `/v1/chat/completions` (with `stream`) and
 `/v1/embeddings` (API embedding models). Local models generate and send token by token when
 `stream=true`; API models proxy the upstream SSE and embeddings. The service page distinguishes
-chat / embedding from detection results, and embedding requests write the **Vectors** log with
+chat / embedding from API / CLI detection results, and embedding requests write the **Vectors** log with
 model, count, dimensions, latency and the complete first vector in a collapsible detail; full
 high-dimensional vectors are not placed in chat bubbles. Models come from the `properties\`
 configs whose `model=` points at an existing standard model directory (no more directory
 scanning), and chat parameters are read from the same config. Models load only on first use.
+Detected Codex CLI models also appear on the Service tab; the bridge adds
+`cli:<provider>/<model>` to `/v1/models` and answers through Codex CLI. CLI returns final text
+only and does not support tool calls; with `stream=true` the answer is sent once after completion.
 
 ### Ollama as an API config
 
@@ -1025,11 +1028,11 @@ The **RAG** tab connects to a local or remote RAGFlow HTTP API:
   are slow;
 - enter a test question to call `/api/v1/retrieval` and inspect the matched chunks; this is only a
   connection check and does not write to chat history;
-- in the retrieval panel you can also pick an API model and press **LLM retrieval**: the model
+- in the retrieval panel you can also pick an API or CLI model and press **LLM retrieval**: the model
   rewrites the question into a retrieval query, then RAGFlow is called with that query and the
   matched chunks are returned. The model only rewrites the query; it does not generate an answer
   and does not write to chat history. This model choice is saved and the Agent's built-in
-  `ragflow_llm_search` tool uses the same model;
+  `ragflow_llm_search` tool uses the same model; CLI models run through the local Codex adapter;
 - LLM retrieval searches with both the original question and the rewritten query, filters by a
   minimum similarity, and then asks the model to review the chunk topics, putting the reviewed
   chunks first. The review does not discard the original recall; when the review selects no chunks,
@@ -1069,10 +1072,11 @@ Connection and retrieval steps:
   are slow;
 - enter a test question to call `/api/v1/retrieval` and inspect the matched chunks; this is only a
   connection check and does not write to chat history;
-- in the retrieval panel you can also pick an API model and press **LLM retrieval**: the workflow
+- in the retrieval panel you can also pick an API or CLI model and press **LLM retrieval**: the workflow
   runs classification, direct or rewritten retrieval, evidence grading, retries and optional LLM
   review; the model only rewrites/reviews and does not generate an answer or write to chat history.
   This model choice is saved and the Agent's built-in `ragflow_llm_search` tool uses the same model;
+  CLI models run through the local Codex adapter;
 - LLM retrieval searches with both the original question and the rewritten query, filters by a
   minimum similarity, and then asks the model to review the chunk topics, putting the reviewed
   chunks first. The review does not discard the original recall; when the review selects no chunks,
@@ -1086,6 +1090,7 @@ Connection and retrieval steps:
 
 The RAGFlow server address, API key permissions and datasets must be prepared on the RAGFlow side.
 At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models, CLI environment and models);
+the **Skip detection** button enters the UI immediately without waiting for the remaining checks.
 after RAGFlow is checked, the Environment page shows the dataset names and the RAG tab's dataset
 list is populated as well. Press **Test connection / load knowledge bases** on the RAG tab to
 re-check manually; the Environment page's **Detect environment** button does not probe RAGFlow
@@ -1135,7 +1140,7 @@ The **Agent** tab lists detected Codex CLI and API models whose tool capability 
 saved MCP servers. Model and thinking level are combined into one composer button. The tool button
 shows `工具 · 146` (the total number of selected tools, including built-in and MCP tools). Opening it
 shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge
-bases, `ragflow_search` searches chunks, and `ragflow_llm_search` uses the API model selected on
+bases, `ragflow_search` searches chunks, and `ragflow_llm_search` uses the API/CLI model selected on
 the RAG tab to rewrite the question before searching) at the top, then the MCP server switches and
 per-server MCP tools below. The built-in tools do not use MCP and appear when the WebUI process can
 read `RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab); they are
@@ -1392,8 +1397,9 @@ start.exe
 
 Configured services appear in Chat as `DeepSeek/deepseek-flash (API)`; models whose tool capability
 is supported or unknown appear in Agent, while explicitly unsupported models do not. The Service
-page lists every API model (chat / embedding), and the bridge proxies `/v1/chat/completions` and
-`/v1/embeddings`; embedding requests are written to the Service page's Vectors log.
+page lists every API model (chat / embedding) and detected CLI models, and the bridge proxies
+`/v1/chat/completions` and `/v1/embeddings`; CLI models answer through local Codex, and embedding
+requests are written to the Service page's Vectors log.
 **Detect models** in the API tab only re-requests the selected API's `/models`; startup still
 detects every saved API. The model list shows type, tool support, input types, reasoning levels,
 and the context limit. Ollama chat requests use a 600-second timeout while other providers use

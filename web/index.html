@@ -15,6 +15,7 @@
   <div class="boot-spinner"></div>
   <div class="boot-status" id="bootStatus">正在准备检测…</div>
   <div class="boot-progress" id="bootProgress">已检测 0/5 项，还剩 5 项</div>
+  <button type="button" class="boot-skip" id="btnBootSkip">跳过检测，直接进入</button>
 </div>
 <header>
   <img src="/logo.png" class="brand" alt="logo">
@@ -538,11 +539,11 @@
           </div>
           <div class="row oneline rag-llmbar">
             <label for="ragLlmModel">大模型</label>
-            <select id="ragLlmModel" title="选择用于改写检索问题的 API 模型"></select>
+            <select id="ragLlmModel" title="选择用于改写检索问题的 API 或 CLI 模型"></select>
             <button id="btnRagLlmRetrieve" class="primary" type="button">大模型检索</button>
           </div>
           <div class="muted rag-llm-state" id="ragLlmState">
-            选择 API 大模型后，可让它改写问题并返回 RAGFlow 检索片段
+            选择 API 或 CLI 大模型后，可让它改写问题并返回 RAGFlow 检索片段
           </div>
           <div class="row oneline rag-query">
             <input id="ragQuestion" type="text" placeholder="输入测试问题，例如：退货的钱什么时候到？">
@@ -669,7 +670,7 @@
           <span class="muted" id="ragWorkflowState"></span>
         </div>
         <div class="muted" id="ragWorkflowModel"></div>
-        <div class="muted">提示：只有复杂问题分支的查询改写和证据通过后的复核需要 API 大模型；简单问题走直搜。</div>
+        <div class="muted">提示：只有复杂问题分支的查询改写和证据通过后的复核需要 API 或 CLI 大模型；简单问题走直搜。</div>
       </div>
     </div>
 

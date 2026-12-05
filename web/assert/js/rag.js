@@ -58,7 +58,7 @@ function ragRenderWorkflowModel() {
     ? (sel.options[sel.selectedIndex] || {}).textContent || sel.value : '';
   el.textContent = text
     ? `当前用于查询改写/复核的大模型：${text}`
-    : '当前未选择 API 大模型；查询改写和大模型复核需要先在「配置」页选择模型。';
+    : '当前未选择 API/CLI 大模型；查询改写和大模型复核需要先在「配置」页选择模型。';
 }
 
 async function loadRagLogs() {
@@ -380,7 +380,7 @@ async function loadRagLlmModels(force) {
     if (!RAG_LLM_MODELS.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '（没有可用的 API 大模型）';
+      opt.textContent = '（没有可用的 API/CLI 大模型）';
       sel.appendChild(opt);
       sel.disabled = true;
       if (btn) btn.disabled = true;
@@ -592,7 +592,7 @@ async function llmRetrieveRag() {
   }
   const model = $('#ragLlmModel').value;
   if (!model) {
-    toast('请先选择用于检索的 API 大模型');
+    toast('请先选择用于检索的 API/CLI 大模型');
     return;
   }
   const selected = [...$('#ragDatasets').selectedOptions].map(o => o.value);

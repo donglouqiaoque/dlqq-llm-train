@@ -368,7 +368,7 @@ window.addEventListener('hashchange', () => {
 
 let CONFIGS = [];
 let CHAT_CONFIGS = [];               // 本地 + 仅对话 Ollama 模型
-let SERVICE_CONFIGS = [];            // 本地 + 全部 Ollama 模型（含 embedding）
+let SERVICE_CONFIGS = [];            // 本地 + API + CLI + 全部 Ollama 模型（含 embedding）
 let MCP_SERVERS = [];                // MCP 服务器配置
 let MCP_STATUS = {};                 // 启动时/手动检测结果
 let MCP_EDIT_ID = '';
@@ -477,6 +477,7 @@ async function loadChatConfigs() {
     if (c.backend === 'openai') {
       return `${c.label || c.name}（API${c.kind === 'embedding' ? ' · 嵌入' : ''}）`;
     }
+    if (c.backend === 'cli') return c.label || `${c.name}（CLI）`;
     if (c.backend !== 'ollama') return `${c.name}（本地）`;
     if (c.kind === 'embedding') return `${c.name}（嵌入）`;
     if (c.kind === 'chat') return `${c.name}（对话）`;

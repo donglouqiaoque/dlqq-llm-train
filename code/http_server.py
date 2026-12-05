@@ -2,7 +2,7 @@
 r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服务）
 ================================================================
 本文件独立自足：只依赖 torch、transformers 和 Python 标准库（http.server / json / threading），
-外加同目录的 common.py（读 properties 配置），不依赖 .ai_res（那是临时目录）。
+外加同目录的 common.py（读 properties 配置）和 cli_client.py（CLI 模型），不依赖 .ai_res（那是临时目录）。
 
 供 DSH（或任何 OpenAI 兼容客户端）接入：DSH 侧只需要在界面里
 「设置 → 模型 → 添加提供方 → 自定义提供方」，填上本服务的地址即可，不用改任何配置文件。
@@ -12,6 +12,8 @@ r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服�
     GET  /v1/models              模型清单（DSH 点「获取可用模型」时调它）
     POST /v1/chat/completions    对话（支持流式与非流式）
     POST /v1/embeddings          Ollama embedding 模型（float / base64）
+
+模型来源包括本地配置、OpenAI 兼容 API、Ollama 和 CLI（Codex）。
 
 行为约定 —— 桥接层只做两件事，内容判断一律交给模型：
     · system / developer 角色的消息**直接忽略**（这个模型从没用系统提示训过）；
@@ -27,6 +29,7 @@ r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服�
     python code\http_server.py                     # 服务 properties\ 下所有能对上权重的配置
     python code\http_server.py --config dlqq_llm   # 只服务一个配置
     python code\http_server.py --port 49128 --device cpu
+    python code\http_server.py --cli-model cli:codex/gpt-6.2-sol  # 额外发布一个 CLI 模型
 模型清单和对话参数都来自 properties\<配置>.properties，不再扫 model\ 目录。
 """
 import os
@@ -57,6 +60,7 @@ if HERE not in sys.path:
 
 import ollama_client as ollama                                  # noqa: E402
 import openai_client                                            # noqa: E402
+import cli_client                                               # noqa: E402
 import device_utils                                             # noqa: E402
 
 
@@ -96,10 +100,21 @@ DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
 OPENAI_CONFIG_FILE = os.path.join(ROOT, ".cache", "openai_apis.json")
 OPENAI_APIS = []
 OPENAI_MODELS = []
+CLI_MODELS = []
 
 
 def openai_model_id(api, model):
     return f"api:{api.get('id')}/{model}"
+
+
+def cli_entry(model):
+    raw = str(model or "")
+    if not raw.startswith("cli:"):
+        return None
+    for entry in CLI_MODELS:
+        if entry.get("name") == raw:
+            return entry
+    return None
 
 
 def openai_entry(model):
@@ -463,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"status": "ok", "models": st["available"],
                              "loaded": [x["id"] for x in st["loaded"]],
                              "device": POOL.device,
+                             "cli_models": [x["name"] for x in CLI_MODELS],
                              "default": ARGS.default_model})
         elif path == "/v1/models":
             data = []
@@ -478,6 +494,9 @@ class Handler(BaseHTTPRequestHandler):
                 data.append({"id": openai_model_id(entry["api"], entry["model"]),
                              "object": "model", "created": int(time.time()),
                              "owned_by": "openai"})
+            for entry in CLI_MODELS:
+                data.append({"id": entry["name"], "object": "model",
+                             "created": int(time.time()), "owned_by": "cli"})
             self._send(200, {"object": "list", "data": data})
         elif path.startswith("/v1/models/"):
             mid = urllib.parse.unquote(path[len("/v1/models/"):])
@@ -485,6 +504,10 @@ class Handler(BaseHTTPRequestHandler):
             if entry:
                 self._send(200, {"id": mid, "object": "model",
                                  "created": int(time.time()), "owned_by": "openai"})
+                return
+            if cli_entry(mid):
+                self._send(200, {"id": mid, "object": "model",
+                                 "created": int(time.time()), "owned_by": "cli"})
                 return
             if ollama.is_remote(mid):
                 if getattr(ARGS, "no_ollama", False):
@@ -522,6 +545,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/embeddings":
             self.handle_embeddings(req)
+            return
+
+        if cli_entry(req.get("model") or ARGS.default_model):
+            self.handle_cli(req)
             return
 
         if openai_entry(req.get("model")):
@@ -701,6 +728,98 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
             except Exception:
                 pass
+
+    def handle_cli(self, req):
+        """用 CLI 适配器回答对话请求；CLI 只返回最终文本，不支持工具调用。"""
+        want = str(req.get("model") or ARGS.default_model or "")
+        if not cli_entry(want):
+            self._err(404, f"没有这个 CLI 模型：{want}", "model_not_found", "model")
+            return
+
+        messages = req.get("messages")
+        if not isinstance(messages, list) or not messages:
+            text = _last_user_text(req)
+            if not text:
+                self._err(400, "messages 里没有可用的用户消息", param="messages")
+                return
+            messages = [{"role": "user", "content": text}]
+        user = _last_user_text(req)
+        thinking = req.get("thinking")
+        if isinstance(thinking, bool):
+            thinking = "medium" if thinking else "off"
+        elif thinking is not None:
+            thinking = str(thinking).strip() or None
+
+        t0 = time.time()
+        cid = "chatcmpl-" + uuid.uuid4().hex[:24]
+        created = int(time.time())
+        emit_event(t="chat", phase="start", id=cid, model=want,
+                   user=user, turns=1)
+        try:
+            result = cli_client.reply(want, messages, [], lambda: False,
+                                      thinking, source="服务")
+            answer = str((result or {}).get("content") or "")
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        except (RuntimeError, ValueError) as exc:
+            emit_event(t="chat", phase="error", id=cid, model=want,
+                       error=str(exc))
+            self._err(502, f"CLI 调用失败：{exc}", "upstream_error")
+            return
+
+        dt = time.time() - t0
+        if answer:
+            emit_event(t="chat", phase="delta", id=cid, model=want, text=answer)
+        emit_event(t="chat", phase="done", id=cid, model=want, turns=1,
+                   ms=int(dt * 1000), user=user, assistant=answer,
+                   prompt_chars=0, stream=bool(req.get("stream")))
+        print(f"  → [{want}] CLI 回答 {len(answer)} 字 | {dt:.2f}s", flush=True)
+
+        if req.get("stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                self._sse({"id": cid, "object": "chat.completion.chunk",
+                           "created": created, "model": want,
+                           "choices": [{"index": 0,
+                                        "delta": {"role": "assistant"},
+                                        "finish_reason": None}]})
+                if answer:
+                    self._sse({"id": cid, "object": "chat.completion.chunk",
+                               "created": created, "model": want,
+                               "choices": [{"index": 0,
+                                            "delta": {"content": answer},
+                                            "finish_reason": None}]})
+                self._sse({"id": cid, "object": "chat.completion.chunk",
+                           "created": created, "model": want,
+                           "choices": [{"index": 0, "delta": {},
+                                        "finish_reason": "stop"}]})
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
+
+        self._send(200, {
+            "id": cid,
+            "object": "chat.completion",
+            "created": created,
+            "model": want,
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": answer},
+                "finish_reason": "stop",
+            }],
+            "usage": {
+                "prompt_tokens": len(user),
+                "completion_tokens": len(answer),
+                "total_tokens": len(user) + len(answer),
+            },
+        })
 
     def handle_openai(self, req):
         """把 OpenAI 兼容请求透明转发给配置的 OpenAI 兼容服务。"""
@@ -1139,12 +1258,14 @@ import common                                                     # noqa: E402
 
 
 def main():
-    global ARGS, POOL, EMIT_EVENTS, OPENAI_APIS, OPENAI_MODELS
+    global ARGS, POOL, EMIT_EVENTS, OPENAI_APIS, OPENAI_MODELS, CLI_MODELS
     ap = argparse.ArgumentParser(description="按配置文件把模型起成 OpenAI 兼容服务")
     ap.add_argument("--config", action="append", default=[],
                     help="只服务这些配置（properties 里的名字，可写多次）；默认全部")
     ap.add_argument("--openai-api", action="append", default=[],
                     help="只代理这些 OpenAI 兼容 API 配置 id（可写多次）；默认全部")
+    ap.add_argument("--cli-model", action="append", default=[],
+                    help="只代理这些 CLI 模型（例如 cli:codex/gpt-5.2，可写多次）；默认全部")
     ap.add_argument("--default-model", default=None,
                     help="请求没带 model 时用哪个配置；默认清单里第一个")
     ap.add_argument("--max-loaded", type=int, default=1,
@@ -1196,8 +1317,28 @@ def main():
         for info in infos:
             OPENAI_MODELS.append({"api": api, "model": info["name"],
                                   "kind": info.get("kind") or "chat"})
-    if not reg and not OPENAI_MODELS:
-        print("[错误] 没有任何配置能对应到现成的权重，也没有可用的 OpenAI API 模型。")
+
+    # CLI 只有在明确指定或“全部模型”模式下才加载，避免只服务本地配置时
+    # 额外启动 Codex 目录检测。
+    CLI_MODELS = []
+    if a.cli_model or (not a.config and not a.openai_api):
+        try:
+            discovered = cli_client.models()
+        except Exception as e:
+            discovered = []
+            print(f"[警告] CLI 模型检测失败：{type(e).__name__}: {e}")
+        if a.cli_model:
+            wanted_cli = {str(x).strip() for x in a.cli_model if str(x).strip()}
+            CLI_MODELS = [m for m in discovered if m.get("name") in wanted_cli]
+            if not CLI_MODELS:
+                print("[错误] --cli-model 指定的模型不在当前 Codex 目录中："
+                      + "、".join(sorted(wanted_cli)))
+                sys.exit(1)
+        else:
+            CLI_MODELS = discovered
+
+    if not reg and not OPENAI_MODELS and not CLI_MODELS:
+        print("[错误] 没有任何配置能对应到现成的权重，也没有可用的 OpenAI API 或 CLI 模型。")
         print("       检查 properties\\<名字>.properties 里的 model=，")
         print("       它应指向 model\\<名字>\\（HF 标准目录）；也可以先训练一个。")
         sys.exit(1)
@@ -1211,9 +1352,11 @@ def main():
                 print(f"[错误] --default-model 不是可用配置：{default}（可用：{', '.join(ids)}）")
                 sys.exit(1)
             default = hit[0]
-    else:
+    elif OPENAI_MODELS:
         first = OPENAI_MODELS[0]
         default = a.default_model or openai_model_id(first["api"], first["model"])
+    else:
+        default = a.default_model or CLI_MODELS[0]["name"]
     a.default_model = default
 
     try:
@@ -1275,6 +1418,12 @@ def main():
             mid = openai_model_id(api, entry["model"])
             mark = "  ← 默认" if mid == default else ""
             print(f"       {mid:<40} {api.get('name', '')}{mark}")
+    if CLI_MODELS:
+        print(f"[CLI] 共 {len(CLI_MODELS)} 个 CLI 模型：")
+        for entry in CLI_MODELS:
+            mid = entry["name"]
+            mark = "  ← 默认" if mid == default else ""
+            print(f"       {mid:<40} {entry.get('label', '')}{mark}")
     print(f"[设备] {device_utils.describe(a.device)} | 同时最多留 {a.max_loaded} 个模型在显存里")
     if not a.no_ollama:
         names = ollama.list_models(a.ollama_url)

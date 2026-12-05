@@ -381,16 +381,17 @@ class Handler(BaseHTTPRequestHandler):
             STATE["ragflow_status"] = status
             self._json({"ok": True, "ragflow": status})
         elif path == "/api/rag/models":
-            # RAG 页的“大模型检索”只列 API 对话模型，本地字符级模型不适合
-            # 做检索词改写；这里不返回任何 Key。
+            # RAG 页的“大模型检索”只列 API / CLI 对话模型，本地字符级模型
+            # 不适合做检索词改写；这里不返回任何 Key。
             models = []
             for item in list_chat_configs():
-                if item.get("backend") != "openai":
+                if item.get("backend") not in ("openai", "cli"):
                     continue
                 models.append({
                     "name": item.get("name") or "",
                     "label": item.get("label") or item.get("name") or "",
                     "model": item.get("model") or "",
+                    "backend": item.get("backend") or "",
                     "api_id": item.get("api_id") or "",
                     "tool_use": item.get("tool_use") or "unknown",
                 })
@@ -1217,20 +1218,23 @@ class Handler(BaseHTTPRequestHandler):
         raw_targets = [str(n).strip() for n in (body.get("configs") or [])
                        if isinstance(n, str) and str(n).strip()]
         cfgs = [common.config_stem(n) for n in raw_targets
-                if not n.startswith("api:")]
+                if not n.startswith("api:") and not n.startswith("cli:")]
         api_ids = [n[4:].split("/", 1)[0] for n in raw_targets
                    if n.startswith("api:")]
+        cli_targets = [n for n in raw_targets if n.startswith("cli:")]
         targets = raw_targets or [c["name"] for c in common.chat_configs(ROOT)]
         local_targets = [common.config_stem(n) for n in targets
-                         if not n.startswith("api:") and not ollama.is_remote(n)]
-        if not local_targets and not api_ids:
-            # “全部配置”时 API 配置由 http_server 默认全部加载
+                         if (not n.startswith("api:")
+                             and not n.startswith("cli:")
+                             and not ollama.is_remote(n))]
+        if not local_targets and not api_ids and not cli_targets:
+            # “全部配置”时 API 配置由 http_server 默认全部加载；CLI 同理。
             api_ids = []
         probe = local_targets[0] if local_targets else ""
         if not probe:
             all_cfgs = common.chat_configs(ROOT)
             probe = all_cfgs[0]["name"] if all_cfgs else ""
-        if not local_targets and not api_ids and raw_targets:
+        if not local_targets and not api_ids and not cli_targets and raw_targets:
             return self._err(400, "没有可用配置，无法启动桥接服务")
         py, source = common.resolve_python(ROOT)
         if not py:
@@ -1251,6 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
             args += ["--config", name]
         for api_id in api_ids:
             args += ["--openai-api", api_id]
+        for name in cli_targets:
+            args += ["--cli-model", name]
 
         def on_line(line):
             if line.startswith("@@EV@@ "):
@@ -1427,7 +1433,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(502, str(e))
         except openai_client.OpenAIError as e:
             return self._err(502, f"大模型检索失败：{e}")
-        except (OSError, urllib.error.URLError) as e:
+        except (RuntimeError, OSError, urllib.error.URLError) as e:
             return self._err(502, f"大模型检索失败：{type(e).__name__}: {e}")
         self._json({
             "ok": True,

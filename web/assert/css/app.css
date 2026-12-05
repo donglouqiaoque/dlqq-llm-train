@@ -981,6 +981,10 @@
   .boot-mask.hide { opacity:0; pointer-events:none; }
   .boot-status { color:var(--fg); font-size:14px; }
   .boot-progress { color:var(--muted); font-size:12px; }
+  .boot-skip { margin-top:4px; padding:5px 14px; border:1px solid #35465e;
+               border-radius:7px; background:#111a26; color:#9fb8d8; font:inherit;
+               font-size:12px; cursor:pointer; }
+  .boot-skip:hover { border-color:#5b8dff; color:#d7e6ff; }
   .envragdatasets { margin:-4px 0 10px 110px; line-height:1.5; white-space:normal; }
   .boot-spinner { width:30px; height:30px; border:3px solid #263244; border-top-color:#5b8dff;
                   border-radius:50%; animation:boot-spin .8s linear infinite; }

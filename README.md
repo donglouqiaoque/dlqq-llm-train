@@ -219,7 +219,7 @@ script\make_release\make_release_env.ps1
 
 在启动 WebUI 的账户下安装 Codex CLI，运行 `codex login` 完成登录。启动检测的第五项会查找 CLI、检查登录状态，并以 `codex debug models --bundled` 读取当前版本自带的可见模型。**CLI** 页的提供方下拉框目前只有 **Codex**；点击 **检测模型** 可刷新目录。
 
-在 **对话**、**Agent** 或 **QQ** 的模型菜单选择具体模型，例如 **Codex/GPT-6.2 Astra（CLI）**。适配器将对应标识 `gpt-6.2-astra` 传给 `codex exec --model`，使用本机登录凭据。它接收文本历史，每一步生成结束后显示回答。Agent 和 QQ 的工具由 WebUI 按会话选择执行。CLI 仅在本地控制台提供。
+在 **对话**、**Agent** 或 **QQ** 的模型菜单选择具体模型，例如 **Codex/GPT-6.2 Astra（CLI）**。适配器将对应标识 `gpt-6.2-astra` 传给 `codex exec --model`，使用本机登录凭据。它接收文本历史，每一步生成结束后显示回答。Agent 和 QQ 的工具由 WebUI 按会话选择执行。CLI 模型也可用于服务页桥接服务和 RAG 大模型检索。
 
 WebUI 调用 Codex 生成回答时直接使用 HTTPS 流式连接，跳过 WebSocket 握手和回退等待。这个设置只作用于 WebUI 启动的生成进程。Codex 继续按照当前登录方式选择服务端点。选择具体模型时，生成进程复用最近一次检测读到的内置模型目录，省去每轮远程刷新。
 
@@ -714,7 +714,7 @@ code\                   所有 Python
   train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
   chat.py               对话核心：ChatSession（加载 / 流式回复 / 改参数）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
-  http_server.py        OpenAI 兼容桥接服务（本地模型 + API 代理）
+  http_server.py        OpenAI 兼容桥接服务（本地模型 + API / CLI 代理）
   ollama_client.py      Ollama 原生元数据辅助（仅用于 API 配置的模型能力补齐）
   openai_client.py      OpenAI 兼容 API 客户端（Base URL / 环境变量 Key / SSE / embeddings）
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP / 工具 schema）
@@ -835,11 +835,13 @@ jsonl 会自动找问答字段（`{"text": ...}` 这种单字段的当纯文本�
 
 服务本身是 OpenAI 兼容的：`/v1/models`、`/v1/chat/completions`（支持 `stream`）
 和 `/v1/embeddings`（API 的 embedding 模型）。本地模型在 `stream=true` 时逐字生成并发送；
-API 模型直接代理上游 SSE 和 embeddings。服务页的模型清单按 API 检测结果区分
+API 模型直接代理上游 SSE 和 embeddings。服务页的模型清单按 API / CLI 检测结果区分
 对话 / 嵌入，embedding 请求会写「向量」日志，显示模型、条数、维度、耗时，并把完整向量
 放在可折叠详情里（批量请求只展示第 1 条完整向量），不会把完整高维向量塞进会话气泡。
 模型清单来自 `properties\` 里能对上标准模型目录的配置（不再扫描旧 `.pt` 文件），谁被调用才加载谁；
-对话参数也读同一份配置。
+对话参数也读同一份配置。已检测到的 Codex CLI 模型也会出现在服务页，桥接服务会把
+`cli:<提供方>/<模型>` 加入 `/v1/models`，并通过 Codex CLI 回答；CLI 只返回最终文本，
+不支持工具调用，`stream=true` 时会在完成后一次性发送回答。
 
 ### Ollama 作为 API 配置
 
@@ -919,10 +921,10 @@ MCP 页和 Agent 工具列表同步刷新；运行中的 MCP 服务器发出 `no
 - 点【测试连接 / 拉取知识库】后列出当前账号可访问的知识库，可 Ctrl/Cmd 多选；
   检索请求超时默认 30 秒，RAGFlow 冷启动或候选较多时会自动放宽到 60 秒并重试一次；
 - 输入测试问题可以调用 `/api/v1/retrieval` 查看命中片段，只用于验证连接，不写入对话历史；
-- 检索面板还可以选择一个 API 大模型，点【大模型检索】：按「工作流」页执行分类分支、
+- 检索面板还可以选择一个 API 或 CLI 大模型，点【大模型检索】：按「工作流」页执行分类分支、
   查询改写/拆分、多查询检索、证据判定、重试循环和可选复核；模型只负责改写/拆分/复核，
   不生成回答，也不会写入会话；这个模型选择会保存到配置，Agent 的内置
-  `ragflow_llm_search` 工具也使用同一个模型；
+  `ragflow_llm_search` 工具也使用同一个模型；CLI 模型通过本机 Codex 适配器执行；
 - 大模型检索同时使用原问题和模型改写查询检索，按最低相似度过滤，再让模型复核
   片段主题并优先排列复核选中的片段；复核不会丢弃原始召回，默认在复核未选中任何片段时
   回退原始召回（工作流里可关闭回退进入严格模式）。最高相似度不足或没有相关片段时
@@ -933,6 +935,7 @@ MCP 页和 Agent 工具列表同步刷新；运行中的 MCP 服务器发出 `no
 
 RAG 页现在分为配置、工作流和日志三部分；RAGFlow 服务地址、API Key 权限和知识库本身
 需要在 RAGFlow 侧配置好。WebUI 启动时会显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型），
+遮罩上的【跳过检测】会立即进入界面，不再等待后续检测项；
 RAGFlow 检测完成后会把知识库名称显示在环境页，并同步填充 RAG 页的知识库列表。之后可以在 RAG 页
 点【测试连接 / 拉取知识库】手动重新检测；环境页的【检测环境】不会重复探测 RAGFlow。若知识库能列出来但检索报 `Network is unreachable` / `Errno 101`，
 说明 RAGFlow 服务端在访问自己的 embedding / rerank 模型或外网时失败，应先检查 RAGFlow 的
@@ -1170,8 +1173,9 @@ start.exe
 
 配置后，Chat 下拉会按 `DeepSeek/deepseek-flash（API）` 的形式显示每个模型；工具能力为
 “支持”或“未知”的模型会出现在 Agent，明确“不支持”的模型不会出现。服务页会列出全部 API
-模型（对话 / 嵌入），桥接服务会代理
-`/v1/chat/completions` 和 `/v1/embeddings`，embedding 请求会写入服务页的「向量」日志。
+模型（对话 / 嵌入）和已检测的 CLI 模型，桥接服务会代理
+`/v1/chat/completions` 和 `/v1/embeddings`，CLI 模型通过本机 Codex 回答；embedding
+请求会写入服务页的「向量」日志。
 API 页只有一个【检测模型】按钮，只重新请求当前选中 API 的 `/models`；启动时仍然自动检测
 全部已保存 API。模型列表会同时显示类型、工具能力、输入类型、思考档位和上下文上限。
 Ollama 配置的聊天请求超时为 600 秒，其他 API 供应商为 300 秒，避免本地大模型思考时间较长
