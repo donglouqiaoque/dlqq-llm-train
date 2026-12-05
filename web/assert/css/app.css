@@ -177,7 +177,7 @@
   .conversation-mark:hover::before, .conversation-mark.on::before {
     width:16px; background:var(--accent);
   }
-  #chat .msgs, #agent .msgs { padding-right:26px; }
+  #chat .msgs, #agent .msgs, #qqChat { padding-right:26px; }
   .history-more { display:block; margin:4px auto 12px; padding:4px 12px; border-radius:999px;
                   border:1px solid #33465e; background:#121b28; color:var(--muted);
                   font-size:11px; cursor:pointer; }
@@ -393,14 +393,19 @@
   .srvpane { flex:1; min-height:0; }
   #qq { overflow:hidden; }
   .qqhelp { margin:4px 0 8px; line-height:1.6; }
-  .qqmsg { border-left:2px solid #405a78; padding:6px 10px; margin:0 0 8px;
-           background:#0f151e; border-radius:0 8px 8px 0; }
-  .qqmsg.user { border-left-color:#4f8cff; background:#111b2b; }
-  .qqmsg.bot { border-left-color:#3f9b73; }
-  .qqmsg > b { color:#cfe1ff; font-size:12px; margin-right:8px; }
-  .qqmsg > .muted { font-size:11px; }
-  .qqmsg .qqtext { margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere;
-                   color:#d8e3f2; font-size:13px; line-height:1.55; }
+  #qqRoot { flex:1; min-width:0; overflow-wrap:anywhere; user-select:text; }
+  #qqTree .wsrow .t { text-align:left; }
+  #qqTree .wsrow:focus-within .acts { display:flex; }
+  #qqSessionBar { flex-wrap:nowrap; white-space:nowrap; overflow-x:auto; }
+  #qqSessionBar #qqSessionTitle { flex:1 1 10em; min-width:4em; }
+  #qqSessionBar .qq-model-scroll { flex:0 1 auto; min-width:6em; max-width:50%; overflow-x:auto; }
+  #btnQqModel { width:max-content; max-width:none; }
+  #btnQqUseSession { flex:none; }
+  .model-choices .popitem > span:first-child { min-width:0; white-space:nowrap; overflow-x:auto; }
+  #qqTree .sessionrow .t { text-align:left; background:transparent; border:0; padding:2px; }
+  #qqTree .sessionrow:focus-within .acts, #qqTree .sessionrow.on .acts { display:flex; }
+  @media (hover:none) { #qqTree .acts { display:flex; } }
+  #qqSessionTitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .qqlogline { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px;
                line-height:1.55; color:#aab4c4; }
   .qqlogline.error { color:#f0b4b4; }
@@ -687,17 +692,19 @@
   #api input[type="checkbox"]:checked::after { content:""; position:absolute; left:4px; top:1px;
                                                width:3px; height:7px; border:solid #081018;
                                                border-width:0 2px 2px 0; transform:rotate(45deg); }
-  #api { overflow:hidden; }
-  #api .api-models-row { flex:1 1 0; min-height:0; height:0; overflow:hidden;
+  .provider-panel { overflow:hidden; }
+  #cli [hidden] { display:none; }
+  #cliLogCall { min-width:0; max-width:100%; }
+  .provider-panel .api-models-row { flex:1 1 0; min-height:0; height:0; overflow:hidden;
                          align-items:stretch; }
-  #api .api-models-row > label { padding-top:9px; }
-  #api #apiModels { flex:1 1 0; min-height:0; height:100%; max-height:100%;
+  .provider-panel .api-models-row > label { padding-top:9px; }
+  .provider-panel .api-models-row .siglist { flex:1 1 0; min-height:0; height:100%; max-height:100%;
                     overflow-y:auto; overflow-x:hidden; }
-  #api #apiModels .sigrow { flex:0 0 auto; flex-wrap:wrap; row-gap:3px; }
-  #api #apiModels .sigrow .name { flex:1 1 220px; }
-  #api #apiModels::-webkit-scrollbar { width:8px; }
-  #api #apiModels::-webkit-scrollbar-track { background:#0b1017; border-radius:999px; }
-  #api #apiModels::-webkit-scrollbar-thumb { background:#43546d; border-radius:999px; }
+  .provider-panel .api-models-row .sigrow { flex:0 0 auto; flex-wrap:wrap; row-gap:3px; }
+  .provider-panel .api-models-row .name { flex:1 1 220px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar { width:8px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar-track { background:#0b1017; border-radius:999px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar-thumb { background:#43546d; border-radius:999px; }
   #api #apiTestState { flex:0 0 auto; max-height:120px; }
   #api .modelcard { border:1px solid #2b3648; border-radius:10px; background:#0d1219;
                     padding:8px 10px; margin:0 0 8px; }

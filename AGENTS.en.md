@@ -14,6 +14,10 @@
 
 ## 1. Hard rules
 
+Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Chat, Agent and QQ use the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The LAN model list and bridge exclude CLI adapters.
+
+Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
+
 1. **Fixed stack**: Python 3.11+ / PyTorch 2.x / transformers. The backend may use `torch`, `numpy`
    and `transformers`; everything else is stdlib. The frontend may use these local libraries under
    `web/libs/`: `xterm.js` (MIT), `marked` (MIT), `DOMPurify` (Apache-2.0 / MPL-2.0), and
@@ -268,7 +272,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
   narrow window does not leave fragments.
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
-  detection progress (Python, RAGFlow, MCP, API models); RAGFlow without an API key shows "not
+  detection progress (Python, RAGFlow, MCP, API models, CLI environment and models); RAGFlow without an API key shows "not
   configured" and makes no network request, while a successful check writes dataset names to the
   Environment page and populates the RAG tab's dataset list. The Train and Environment xterms use a fixed viewport and scroll through xterm's
   own `.xterm-viewport`; the outer `.xterm-log` no longer adds a second scroll layer, avoiding
@@ -341,8 +345,16 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
-| GET | `/api/qq/config` | read QQ bot config, Agent model/workspace choices and runtime status (never returns the secret) |
-| POST | `/api/qq/config` | save QQ AppID/Secret environment variable names, Agent model, workspace and group-mention setting; the secret itself is never stored |
+| GET | `/api/qq/config` | read bot settings, Agent models, QQ root, chat workspace tree and runtime status |
+| POST | `/api/qq/config` | save credential environment variable names and group mention settings |
+| POST | `/api/qq/session/model` | persist the routing model ID for the specified workspace and session. Legacy sessions recover their last requested model or the legacy config. New sessions inherit the workspace’s current session model. Each reply uses the session and model selected at dispatch |
+| QQ command | `/model [number or name]` | handled before Agent dispatch. Numbers refer to the list last shown in the session. Switching shares the UI’s model validation, persistence and change notification |
+| QQ command | `/model thinking [level]` | list or set a level supported by the session model. The command and UI share model/level validation. Persist, inherit and dispatch the settings together. Older sessions without a level use default |
+| GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history |
+| POST | `/api/qq/root`, `/api/qq/session` | relocate the root or create/switch a session in one chat |
+| POST | `/api/qq/workspace/name` | save a display name; clear it to use the group name or private nickname supplied by QQ. Directories use target IDs |
+| SSE | `qq-workspace-name` | gateway events and profile lookups update the tree without reloading the transcript. Startup and tab entry enqueue saved target IDs with separate rate limits and duplicate suppression for groups and users |
+| POST | `/api/qq/session/rename`, `/api/qq/session/delete` | rename a tree entry or delete an idle, non-current session by workspace and session ID. Deletion verifies both names, preserves other session numbers, and records pending cleanup before removing history |
 | POST | `/api/qq/start` | start the official QQ bot WebSocket service; QQ messages run through the local Agent with built-in/MCP tools |
 | POST | `/api/qq/stop` | stop the QQ bot service |
 | GET | `/api/qq/logs` | return QQ chat/runtime logs (`since` optional) for QQ page backfill |
@@ -521,13 +533,15 @@ tools.
 (HELLO/Identify/heartbeat/reconnect) and C2C/group @ replies using only the standard library.
 `web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
-sends the final answer back to QQ. The QQ tab selects the model/workspace, configures group @
+sends the final answer back to QQ. The QQ tab selects the model and root, defaulting to `.runtime/qqbot`. Each target ID has a fixed direct child directory. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
-event and can be backfilled from `/api/qq/logs`. QQ runs only inside the WebUI process and uses
+event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's
 public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not used at runtime and
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 `THIRD-PARTY-NOTICES.txt`.
+
+QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. A temporary reply key, workspace and session bind `qq_send_file` to a live QQ turn. The model supplies the file path. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at

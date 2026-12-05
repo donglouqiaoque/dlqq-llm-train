@@ -5,7 +5,7 @@ r"""QQ 官方机器人协议的最小标准库实现。
     - AppID / AppSecret 获取 access_token；
     - 获取 WebSocket gateway；
     - 接收 C2C / 群聊 @ 消息；
-    - 调用 HTTP API 回复文本；
+    - 调用 HTTP API 回复文本和文件；
     - 心跳、断线重连。
 
 QQ 平台只提供 WebSocket/Webhook 接入；本项目使用 WebSocket，避免额外
@@ -13,7 +13,9 @@ QQ 平台只提供 WebSocket/Webhook 接入；本项目使用 WebSocket，避免
 dlqq-qq-bot 中 @tencent-connect/qqbot-nodejs 的行为。
 """
 import base64
+from functools import partial
 import hashlib
+from itertools import count
 import json
 import os
 import queue
@@ -22,17 +24,23 @@ import re
 import socket
 import ssl
 import struct
+import stat
 import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 API_BASE = "https://api.sgroup.qq.com"
 INTENTS_C2C_GROUP = 1 << 25
 TEXT_LIMIT = 4500
+FILE_CHUNK_THRESHOLD = 5 * 1024 * 1024
+FILE_SIZE_LIMIT = 100 * 1024 * 1024
 USER_AGENT = "dlqq-llm-qqbot/1.0"
+# QQ 资料接口分别限制为群 30 QPM、用户 10 QPS，独立排队以免互相阻塞。
+PROFILE_ENDPOINTS = {"group": ("groups", "group_name", 2.05),
+                     "c2c": ("users", "username", 0.11)}
 
 
 class QQError(Exception):
@@ -114,9 +122,15 @@ class QQApi:
         if not body:
             return {}
         try:
-            return json.loads(body)
+            result = json.loads(body)
         except ValueError as e:
             raise QQError(f"QQ API 返回非 JSON {path}: {body[:300]}") from e
+        if not isinstance(result, dict):
+            raise QQError(f"QQ API 返回格式无效：{path}")
+        code = result.get("code") or result.get("err_code")
+        if code not in (None, 0, "0"):
+            raise QQError(f"QQ API {path} 错误 {code}：{str(result.get('message') or '')[:300]}")
+        return result
 
     def gateway(self):
         data = self.request("GET", "/gateway")
@@ -125,7 +139,7 @@ class QQApi:
             raise QQError(f"获取 QQ gateway 失败：{data}")
         return url
 
-    def send_text(self, scope, target, msg_id, content):
+    def send_text(self, scope, target, msg_id, content, sequences=None):
         """发送文本；长文本按 QQ 单条上限拆分。"""
         content = str(content or "").strip()
         if not content:
@@ -134,7 +148,7 @@ class QQApi:
                   for i in range(0, len(content), TEXT_LIMIT)]
         for chunk in chunks:
             body = {"content": chunk, "msg_type": 0,
-                    "msg_seq": random.randint(1, 65535)}
+                    "msg_seq": next(sequences) if sequences is not None else random.randint(1, 65535)}
             if scope == "group":
                 path = f"/v2/groups/{target}/messages"
             elif scope == "channel":
@@ -145,6 +159,83 @@ class QQApi:
             if msg_id and scope != "channel":
                 body["msg_id"] = msg_id
             self.request("POST", path, body)
+
+    def send_file(self, scope, target, msg_id, sequences, path):
+        """上传普通文件并回复触发消息。上传成功后才使用 file_info 发消息。"""
+        if scope not in ("group", "c2c") or not msg_id:
+            raise QQError("文件只能回复到当前群聊或私聊消息")
+        base = "/v2/{}/{}".format("groups" if scope == "group" else "users", quote(target, safe=""))
+        with path.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= FILE_SIZE_LIMIT:
+                raise QQError("请选择非空的普通文件，最大 100 MiB")
+            if info.st_size < FILE_CHUNK_THRESHOLD:
+                data = stream.read(info.st_size + 1)
+                if len(data) != info.st_size:
+                    raise QQError("上传时文件大小已变化")
+                uploaded = self.request("POST", base + "/files", {
+                    "file_type": 4, "file_name": path.name, "srv_send_msg": False,
+                    "file_data": base64.b64encode(data).decode("ascii")}, timeout=60)
+            else:
+                uploaded = self._upload_parts(base, path.name, stream, info.st_size)
+        file_info = uploaded.get("file_info")
+        if not file_info:
+            raise QQError("QQ 上传未返回 file_info，文件没有发出")
+        receipt = self.request("POST", base + "/messages", {
+            "msg_type": 7, "media": {"file_info": file_info},
+            "msg_id": msg_id, "msg_seq": next(sequences)})
+        if not receipt.get("id"):
+            raise QQError("QQ 未返回消息回执，文件送达状态未知")
+        return receipt["id"]
+
+    def _upload_parts(self, base, name, stream, size):
+        md5, sha1, prefix = hashlib.md5(), hashlib.sha1(), hashlib.md5()
+        # QQ 协议中 md5_10m 覆盖前 10,002,432 字节。
+        remaining = 10_002_432
+        while stream.tell() < size:
+            block = stream.read(min(1024 * 1024, size - stream.tell()))
+            if not block:
+                raise QQError("上传时文件大小已变化")
+            md5.update(block)
+            sha1.update(block)
+            if remaining:
+                prefix.update(block[:remaining])
+                remaining = max(0, remaining - len(block))
+        if stream.read(1):
+            raise QQError("上传时文件大小已变化")
+        prepared = self.request("POST", base + "/upload_prepare", {
+            "file_type": 4, "file_name": name, "file_size": size, "md5": md5.hexdigest(),
+            "sha1": sha1.hexdigest(), "md5_10m": prefix.hexdigest()})
+        upload_id = prepared.get("upload_id")
+        block_size = prepared.get("block_size")
+        if not upload_id or not isinstance(block_size, int) or block_size <= 0:
+            raise QQError("QQ 没有返回有效的分片上传信息")
+        parts = prepared.get("parts")
+        if (not isinstance(parts, list) or len(parts) != (size + block_size - 1) // block_size
+                or any(not isinstance(p, dict) or not isinstance(p.get("index"), int) for p in parts)):
+            raise QQError("QQ 返回的上传分片数量不完整")
+        stream.seek(0)
+        for index, part in enumerate(sorted(parts, key=lambda p: p["index"]), 1):
+            url = part.get("presigned_url") or ""
+            if part.get("index") != index or urlsplit(url).scheme != "https":
+                raise QQError("QQ 返回的上传分片无效")
+            length = min(block_size, size - stream.tell())
+            block = stream.read(length)
+            if len(block) != length:
+                raise QQError("上传时文件大小已变化")
+            # 签名地址自带鉴权，不能附带 QQBot 的 Authorization。
+            req = urllib.request.Request(url, data=block, method="PUT",
+                                         headers={"Content-Type": "application/octet-stream"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    if not 200 <= resp.status < 300:
+                        raise QQError(f"QQ 分片 {index} 上传失败（HTTP {resp.status}）")
+            except (urllib.error.URLError, OSError) as exc:
+                raise QQError(f"QQ 分片 {index} 上传失败（{type(exc).__name__}）") from exc
+            self.request("POST", base + "/upload_part_finish", {
+                "upload_id": upload_id, "part_index": index, "block_size": length,
+                "md5": hashlib.md5(block).hexdigest()})
+        return self.request("POST", base + "/files", {"upload_id": upload_id}, timeout=60)
 
 
 class _WebSocket:
@@ -273,16 +364,21 @@ class _WebSocket:
 class QQBotClient:
     """QQ gateway 连接、消息分发和重连。
 
-    agent_reply(kind, target_id, sender, text) 由 WebUI 注入，用于调用
+    agent_reply(kind, target_id, sender, text, display_name, send_file) 由 WebUI 注入，用于调用
     本机 Agent 并返回回答文本。运行日志通过 log(level, text, data) 输出。
     """
 
     def __init__(self, app_id, app_secret, agent_reply, log,
-                 require_mention=True):
+                 require_mention=True, observe_name=None):
         self.api = QQApi(app_id, app_secret)
         self.agent_reply = agent_reply
         self.log = log or (lambda *args: None)
         self.require_mention = bool(require_mention)
+        self.observe_name = observe_name
+        self._profile_queues = {kind: queue.Queue() for kind in PROFILE_ENDPOINTS}
+        self._profile_lock = threading.Lock()
+        self._pending_profiles = {}
+        self._profile_workers = []
         self._stop = threading.Event()
         self._ws = None
         self._thread = None
@@ -301,9 +397,17 @@ class QQBotClient:
             target=self._work, name="qq-agent", daemon=True)
         self._thread.start()
         self._worker.start()
+        if self.observe_name:
+            for kind in PROFILE_ENDPOINTS:
+                worker = threading.Thread(target=self._refresh_profiles, args=(kind,),
+                                          name=f"qq-{kind}-info", daemon=True)
+                self._profile_workers.append(worker)
+                worker.start()
 
     def stop(self):
         self._stop.set()
+        for jobs in self._profile_queues.values():
+            jobs.put(None)
         try:
             self._queue.put_nowait(None)
         except Exception:
@@ -314,12 +418,55 @@ class QQBotClient:
                 ws.close()
             except Exception:
                 pass
-        for thread in (self._thread, self._worker):
+        for thread in (self._thread, self._worker, *self._profile_workers):
             if thread and thread.is_alive():
                 thread.join(timeout=4)
 
     def alive(self):
         return bool(self._thread and self._thread.is_alive())
+
+    def refresh_profile(self, kind, target):
+        if kind not in PROFILE_ENDPOINTS:
+            return
+        key = (kind, target)
+        with self._profile_lock:
+            if self._stop.is_set() or key in self._pending_profiles:
+                return
+            ticket = object()
+            self._pending_profiles[key] = ticket
+            self._profile_queues[kind].put((target, ticket))
+
+    def _refresh_profiles(self, kind):
+        resource, field, interval = PROFILE_ENDPOINTS[kind]
+        next_request = 0
+        while not self._stop.is_set():
+            work = self._profile_queues[kind].get()
+            if work is None:
+                return
+            target, ticket = work
+            key = (kind, target)
+            try:
+                if self._stop.wait(max(0, next_request - time.monotonic())):
+                    return
+                with self._profile_lock:
+                    if self._pending_profiles.get(key) is not ticket:
+                        continue
+                next_request = time.monotonic() + interval
+                info = self.api.request("GET", f"/v2/{resource}/{quote(target, safe='')}/info", timeout=6)
+                info = info.get("data", info) if isinstance(info, dict) else {}
+                name = info.get(field) if isinstance(info, dict) else None
+                with self._profile_lock:
+                    if self._pending_profiles.get(key) is ticket and not self._stop.is_set():
+                        if name:
+                            self.observe_name(kind, target, name, False)
+                        else:
+                            self._log("warn", f"QQ 资料未返回 {field}：{target}")
+            except (QQError, OSError, ValueError) as exc:
+                self._log("warn", f"读取 QQ 名称失败：{exc}")
+            finally:
+                with self._profile_lock:
+                    if self._pending_profiles.get(key) is ticket:
+                        del self._pending_profiles[key]
 
     def _log(self, level, text, data=None):
         try:
@@ -440,8 +587,6 @@ class QQBotClient:
 
     def _handle_message(self, event, data):
         content = str(data.get("content") or "").strip()
-        if not content:
-            return
         msg_id = str(data.get("id") or "")
         if msg_id:
             with self._seen_lock:
@@ -460,22 +605,39 @@ class QQBotClient:
             kind, target = "group", str(data.get("group_openid") or "")
             sender = str(author.get("member_openid") or "")
         elif event == "GROUP_MESSAGE_CREATE":
-            if self.require_mention and "<@" not in content:
-                return
             kind, target = "group", str(data.get("group_openid") or "")
             sender = str(author.get("member_openid") or "")
         else:
             kind, target = "channel", str(data.get("channel_id") or "")
             sender = str(author.get("id") or "")
+        reply_allowed = not (event == "GROUP_MESSAGE_CREATE" and self.require_mention and "<@" not in content)
         content = re_strip_mention(content)
-        if not target or not content:
+        if not target or self._stop.is_set():
             return
-        if self._stop.is_set():
+        if kind == "c2c":
+            display_name = author.get("nickname") or author.get("username") or author.get("user_name")
+        elif kind == "group":
+            group = data.get("group") or {}
+            display_name = data.get("group_name") or (group.get("name") if isinstance(group, dict) else "")
+        else:
+            display_name = data.get("channel_name")
+        if self.observe_name:
+            try:
+                with self._profile_lock:
+                    known = self.observe_name(kind, target, display_name, bool(content and reply_allowed))
+                    if display_name:
+                        self._pending_profiles.pop((kind, target), None)
+                if known and not display_name:
+                    self.refresh_profile(kind, target)
+            except (OSError, ValueError) as exc:
+                self._log("warn", f"更新 QQ 名称失败：{exc}")
+        if not content or not reply_allowed:
             return
         try:
             self._queue.put_nowait({
                 "kind": kind, "target": target, "sender": sender,
                 "msg_id": msg_id, "content": content,
+                "display_name": None if self.observe_name else display_name,
                 "raw": data,
             })
         except Exception:
@@ -491,13 +653,15 @@ class QQBotClient:
                 break
             if self._stop.is_set():
                 break
+            kind, target, msg_id = item["kind"], item["target"], item["msg_id"]
+            sequences = count(1)
+            send_file = (partial(self.api.send_file, kind, target, msg_id, sequences)
+                         if kind in ("c2c", "group") and msg_id else None)
             try:
                 answer = self.agent_reply(
-                    item["kind"], item["target"], item["sender"],
-                    item["content"])
+                    kind, target, item["sender"], item["content"], item.get("display_name"), send_file)
                 if answer:
-                    self.api.send_text(
-                        item["kind"], item["target"], item["msg_id"], answer)
+                    self.api.send_text(kind, target, msg_id, answer, sequences)
                     self._log("info", "已回复 QQ 消息", {
                         "kind": item["kind"], "target": item["target"],
                         "content": answer,
@@ -506,8 +670,7 @@ class QQBotClient:
                 self._log("error", f"处理 QQ 消息失败：{e}")
                 try:
                     self.api.send_text(
-                        item["kind"], item["target"], item["msg_id"],
-                        "抱歉，Agent 处理失败，请稍后再试。")
+                        kind, target, msg_id, "抱歉，Agent 处理失败，请稍后再试。", sequences)
                 except Exception:
                     pass
 

@@ -277,8 +277,8 @@ function agentAppendSavedAnswer(out, raw, ts, forceNew) {
   else a.body.textContent = a.raw;
 }
 
-function agentRenderSavedTurn(m, index) {
-  const out = agentMsg('assistant', '', m.ts, index);
+function agentRenderSavedTurn(m, index, container) {
+  const out = agentMsg('assistant', '', m.ts, index, container);
   out.turn.classList.remove('running');
   let hasAnswer = false;
   (m.steps || []).forEach(step => {
@@ -1027,12 +1027,11 @@ async function loadAgentConfigs() {
   AGENT_LOCAL_TOOLS = Array.isArray(r.local_tools) ? r.local_tools.slice() : [];
   MCP_STATUS = r.status || MCP_STATUS;
   const oldModel = $('#agentModel').value;
-  $('#agentModel').innerHTML = models.length
-    ? models.map(m => {
-        const label = m.label || m.name;
-        return `<option value="${m.name}">${m.backend === 'openai' ? label + '（API）' : label}</option>`;
-      }).join('')
-    : '<option value="">（没有支持工具调用的 API 模型）</option>';
+  const options = models.map(m => {
+    const label = m.label || m.name;
+    return new Option(m.backend === 'openai' ? label + '（API）' : label, m.name);
+  });
+  $('#agentModel').replaceChildren(...(options.length ? options : [new Option('（没有可用的 Agent 模型）', '')]));
   if (models.some(m => m.name === oldModel)) $('#agentModel').value = oldModel;
   const state = composerState('agent');
   if (state) {

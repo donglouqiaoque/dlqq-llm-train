@@ -60,6 +60,7 @@ new port, and an empty Enter exits. Twelve tabs:
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
+| CLI | select Codex to inspect login status, the installed model catalog and logs for individual calls |
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
@@ -284,6 +285,14 @@ saved**. After training a sample is generated so you can see where the model sta
 ---
 
 ## Chatting with a model
+
+### Chat through Codex CLI
+
+Install Codex CLI under the account that starts the WebUI and sign in with `codex login`. The fifth startup check locates the executable, checks login status, and reads the visible entries from its installed catalog with `codex debug models --bundled`. The **CLI** provider menu currently lists **Codex**. Click **检测模型** (detect models) to refresh.
+
+Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history and displays the answer when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are available in the local console.
+
+Open **CLI → 日志 (Logs)** to inspect startup checks, manual checks and individual Chat, Agent or QQ calls. The view follows the latest call by default. Pick a call from the menu to follow its output and exit status separately. Progress updates redraw in place. Login checks show only the result to protect account information. WebUI keeps running calls and the latest 24 finished calls in memory, with up to 1,048,576 characters per call. History survives page refreshes and starts fresh when WebUI restarts.
 
 Use the **Chat** tab:
 
@@ -1082,7 +1091,7 @@ Connection and retrieval steps:
   stored.
 
 The RAGFlow server address, API key permissions and datasets must be prepared on the RAGFlow side.
-At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models);
+At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models, CLI environment and models);
 after RAGFlow is checked, the Environment page shows the dataset names and the RAG tab's dataset
 list is populated as well. Press **Test connection / load knowledge bases** on the RAG tab to
 re-check manually; the Environment page's **Detect environment** button does not probe RAGFlow
@@ -1098,12 +1107,27 @@ The **QQ** tab connects the local Agent to an official QQ bot:
 1. create a bot on the QQ Open Platform and set its AppID/AppSecret environment variables before
    starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
    variable names, never the secret;
-2. select the Agent model and workspace on the QQ tab, then press **Start QQ**;
+2. press **Start QQ** on the QQ tab. The read-only root path defaults to `.runtime/qqbot`. Click **浏览工作区目录** to open the directory picker. While the bot is idle, choose an empty destination and confirm to relocate the root and its files. Cancel to keep the current root;
 3. QQ private messages and group @ messages enter the local Agent, which uses the same built-in
    tools and enabled MCP tools as the Agent tab, and the final answer is sent back through the QQ
    API;
-4. each QQ conversation has its own Agent session, shown in the session list; the QQ tab shows QQ
-   user messages, Agent replies, tool calls and runtime logs in real time.
+4. The first group or private message creates a fixed workspace at `<root>/<group ID or user ID>`. The tree shows the group name or private contact nickname when available. Use the pencil to set a display name while keeping the ID directory. Group members share the group’s current session. Each private chat has its own sessions. Select a session for a read-only Agent view with message bubbles, Markdown answers and recorded tool steps, or click **设为当前会话** to use it for the next reply.
+
+The tree displays `<path>（QQ group name or private nickname）`. Starting the bot or opening the QQ tab while it runs queues profile lookups for saved group and user IDs. Incoming messages update names immediately or queue a lookup when the event omits the name. Changes are pushed to the page. A local alias changes only the heading. Failed lookups retain the last name and appear in the QQ log. Group profiles require platform allowlisting and user profiles require a friend relationship.
+
+Ask the bot in a group or private chat to “send me `report.pdf` from this workspace.” The built-in `qq_send_file` tool replies to that message with the attachment. You can also ask the bot to generate a file with an MCP tool and send the result. The tool accepts a path inside the current chat's workspace and supports nonempty files up to 100 MiB. Files of 5 MiB or more use chunked upload. After QQ confirms the send, the tool step shows the filename and QQ message ID.
+
+QQ discovers tools from the configured MCP servers before each conversation turn. The QQ status shows separate built-in and MCP tool counts. Session tool steps show calls and results, and the QQ log records server connection failures.
+
+Use **＋** on a workspace row to create and activate a session there. Like `/session new`, it inherits that workspace’s current session model. The model selector beside the session title saves your selection for the viewed session. It takes effect on that session’s next message. Switching back restores its saved model.
+
+The QQ session header stays on one line; long model names scroll horizontally. Its model button opens the same menu as Agent with the model’s supported reasoning levels. Default uses the provider setting. New sessions inherit both settings. Switching to a model that lacks the previous level restores Default.
+
+In a QQ group or private chat, send `/model` to list the current model and numbered choices. Send `/model 2` or a full listed name such as `/model Codex/GPT-6.2 Astra（CLI）`. Send `/model thinking` to see the current and available reasoning levels, then use a listed value such as `/model thinking high`. The selection is saved to the current session, appears in the QQ tab and applies to the next message. Mention the bot if required in the group.
+
+Use the pencil on a session row to rename it. Non-current sessions also have a delete button. Confirm both names to delete the session and its history. An unfinished reply must finish before deletion. Other session numbers stay the same.
+
+Send `/session` in QQ to list the chat’s numbered sessions and current selection. Use `/session new [name]` to create and activate a session, or `/session 2` or `/session use 2` to switch to session number 2. Group commands follow the group mention setting. The selection survives restarts. When an existing chat contacts the upgraded bot, its original session ID becomes session 1.
 
 QQ uses a standard-library Python WebSocket implementation and requires access to
 `bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only
@@ -1112,7 +1136,7 @@ written with reference to Tencent's public `@tencent-connect/qqbot-nodejs` sourc
 Node.js SDK is neither used at runtime nor distributed; see Credits and
 `licenses\QQBOT-NODEJS-MIT.txt` for the MIT license.
 
-The **Agent** tab only lists API models whose tool capability is not explicitly unsupported, plus
+The **Agent** tab lists detected Codex CLI and API models whose tool capability is not explicitly unsupported, plus
 saved MCP servers. Model and thinking level are combined into one composer button. The tool button
 shows `工具 · 146` (the total number of selected tools, including built-in and MCP tools). Opening it
 shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge

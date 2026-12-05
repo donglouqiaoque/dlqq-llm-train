@@ -90,7 +90,7 @@ function composerModelReady(kind) {
 function composerEnvReady(kind) {
   if (kind !== 'chat') return true;
   const c = selectedChatConfig($('#chatConfig').value);
-  if (c && (c.backend === 'ollama' || c.backend === 'openai')) return true;
+  if (c && ['ollama', 'openai', 'cli'].includes(c.backend)) return true;
   if (!ENV_DETECTED || !PY.chat.info) return true;
   return pyPass(PY.chat.info, false);
 }
@@ -472,10 +472,13 @@ function updateModelButton(kind) {
   const btn = $(kind === 'chat' ? '#btnChatModel' : '#btnAgentModel');
   if (!btn) return;
   const sel = kind === 'chat' ? $('#chatConfig') : $('#agentModel');
+  setModelButtonLabel(btn, sel, thinkingSelect(kind));
+}
+
+function setModelButtonLabel(btn, sel, think) {
   const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
   let label = opt ? opt.textContent.trim() : '选择模型';
   if (!sel || !sel.value) label = '选择模型';
-  const think = thinkingSelect(kind);
   // 关闭仍沿用旧行为不在按钮上占位；Default 要显示，表示当前不传思考参数。
   const level = think && think.value && think.value !== 'off'
     ? ' · ' + thinkingLabel(think.value) : '';
@@ -486,10 +489,43 @@ function updateModelButton(kind) {
 function openModelMenu(kind) {
   const anchor = $(kind === 'chat' ? '#btnChatModel' : '#btnAgentModel');
   const sel = kind === 'chat' ? $('#chatConfig') : $('#agentModel');
+  const think = thinkingSelect(kind);
   if (!anchor || !sel) return;
-  const pop = el('div', 'popmenu');
+  showModelChoices(anchor, sel, think, value => {
+    sel.value = value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const state = composerState(kind);
+    if (state) {
+      if (kind === 'chat') state.config = value;
+      else state.model = value;
+    }
+    updateModelButton(kind);
+    closePopover();
+    openModelMenu(kind);
+  }, value => {
+    think.value = value;
+    const state = composerState(kind);
+    if (state) state.thinking = value;
+    if (kind === 'chat') {
+      if (state) chatSyncState(state);
+      updateChatContextMeter();
+    } else {
+      if (state) agentSyncState(state);
+      updateAgentContextMeter();
+    }
+    updateModelButton(kind);
+    if (state && state.history && state.history.length) {
+      if (kind === 'chat') saveChatState(state);
+      else saveAgentState(state);
+    }
+    closePopover(true);
+  });
+}
+
+function showModelChoices(anchor, sel, think, chooseModel, chooseLevel) {
+  const pop = el('div', 'popmenu model-choices');
   pop.appendChild(el('div', 'pophead', '模型'));
-  const options = [...sel.options].filter(o => o.value);
+  const options = [...sel.options].filter(o => o.value && !o.disabled);
   if (!options.length) {
     pop.appendChild(el('div', 'popempty', '没有可用模型'));
   } else {
@@ -507,19 +543,7 @@ function openModelMenu(kind) {
       item.type = 'button';
       item.appendChild(el('span', '', opt.textContent.trim()));
       if (opt.value === sel.value) item.appendChild(el('span', 'tag', '当前'));
-      item.onclick = () => {
-        sel.value = opt.value;
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        const state = composerState(kind);
-        if (state) {
-          if (kind === 'chat') state.config = sel.value;
-          else state.model = sel.value;
-        }
-        updateModelButton(kind);
-        // 模型变了，推理等级选项可能也变；重开菜单让用户接着选等级。
-        closePopover();
-        openModelMenu(kind);
-      };
+      item.onclick = () => chooseModel(opt.value);
       items.push(item);
       pop.appendChild(item);
     });
@@ -533,7 +557,6 @@ function openModelMenu(kind) {
       };
     }
   }
-  const think = thinkingSelect(kind);
   if (think && think.options.length) {
     pop.appendChild(el('div', 'popsep'));
     pop.appendChild(el('div', 'pophead', '推理等级'));
@@ -542,24 +565,7 @@ function openModelMenu(kind) {
       item.type = 'button';
       item.appendChild(el('span', '', opt.textContent.trim()));
       if (opt.value === think.value) item.appendChild(el('span', 'tag', '当前'));
-      item.onclick = () => {
-        think.value = opt.value;
-        const state = composerState(kind);
-        if (state) state.thinking = think.value;
-        if (kind === 'chat') {
-          if (state) chatSyncState(state);
-          updateChatContextMeter();
-        } else {
-          if (state) agentSyncState(state);
-          updateAgentContextMeter();
-        }
-        updateModelButton(kind);
-        if (state && state.history && state.history.length) {
-          if (kind === 'chat') saveChatState(state);
-          else saveAgentState(state);
-        }
-        closePopover(true);
-      };
+      item.onclick = () => chooseLevel(opt.value);
       pop.appendChild(item);
     });
   }

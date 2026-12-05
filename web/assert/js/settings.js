@@ -10,7 +10,7 @@ function updateChatBackend() {
     CHAT_SESSION_USAGE = null;
   }
   const c = selectedChatConfig($('#chatConfig').value);
-  const remote = !!(c && (c.backend === 'ollama' || c.backend === 'openai'));
+  const remote = !!(c && ['ollama', 'openai', 'cli'].includes(c.backend));
   const sel = $('#chatThinking');
   if (sel) {
     const info = remote && c ? { ...(c.thinking || {}),
@@ -898,6 +898,10 @@ function bindEvents() {
   });
   es.addEventListener('qq-log', e => {
     try { qqOnLog(JSON.parse(e.data)); } catch (err) { /* QQ 日志失败不阻断其它事件 */ }
+  });
+  es.addEventListener('qq-workspace-name', e => qqWorkspaceName(JSON.parse(e.data)));
+  es.addEventListener('open', () => {
+    if ($('#qq').classList.contains('on')) qqRefreshTree().catch(e => qqSetState(e.message, false));
   });
   es.addEventListener('env-raw', e => {
     const d = JSON.parse(e.data);

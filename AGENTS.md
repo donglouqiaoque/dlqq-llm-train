@@ -14,6 +14,10 @@
 
 ## 一、硬性规则（必须遵守）
 
+本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。三个模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。局域网和桥接服务不发布 CLI。
+
+CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
+
 1. **技术栈固定**：Python 3.11+ / PyTorch 2.x / transformers。后端允许 `torch`、`numpy`、
    `transformers` 三个第三方库，其余一律标准库；前端以原生 HTML/CSS/JS 为主，
    **前端允许的本地第三方库**：`web/libs/` 中的 `xterm.js`（MIT）、`marked`（MIT）、
@@ -229,7 +233,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
-  WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型）；RAGFlow 未配置 API Key 时
+  WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型）；RAGFlow 未配置 API Key 时
   只显示未配置，不发网络请求，检测成功后把知识库名称写入环境页并同步 RAG 页知识库列表；
   之后训练、对话、服务启动前不重复自动检测，只有手动【检测模型】、环境页【检测环境】或 RAG 页
   【测试连接 / 拉取知识库】才重新检测。环境页的【检测环境】只检测 Python/加速器，不重复探测
@@ -297,8 +301,16 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
-| GET | `/api/qq/config` | 读取 QQ 机器人配置、Agent 模型/工作区选项和运行状态（不返回 Secret） |
-| POST | `/api/qq/config` | 保存 QQ AppID/Secret 环境变量名、Agent 模型、工作区和群聊 @ 设置；不保存 Secret 本身 |
+| GET | `/api/qq/config` | 读取机器人配置、Agent 模型、QQ 根目录、聊天工作区树和运行状态 |
+| POST | `/api/qq/config` | 保存环境变量名和群聊 @ 设置 |
+| POST | `/api/qq/session/model` | 按工作区和会话 ID 保存模型路由名。旧会话优先恢复最后实际请求的模型，其次使用旧配置。新会话从工作区当前会话继承，入站消息固定使用接收时的会话和模型 |
+| QQ 指令 | `/model [编号或名称]` | 在 Agent 调用前处理。编号对应本会话最近展示的列表，切换复用会话模型校验、保存和界面通知 |
+| QQ 指令 | `/model thinking [等级]` | 列出或设置当前会话模型支持的等级。与页面共用 `/api/qq/session/model` 的校验逻辑；模型与等级一起持久化、继承并传入 Agent 请求。旧记录缺少等级时读取为 default |
+| GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史 |
+| POST | `/api/qq/root`、`/api/qq/session` | 移动根目录；在选定聊天新建或切换会话 |
+| POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
+| SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
+| POST | `/api/qq/session/rename`、`/api/qq/session/delete` | 按工作区与会话 ID 修改树中标题或删除非当前、空闲的会话。删除校验工作区与会话名称，保留其余会话编号；登记待清理项后清理历史 |
 | POST | `/api/qq/start` | 启动 QQ 官方机器人 WebSocket 服务；QQ 消息交给本机 Agent，可调用内置/MCP 工具 |
 | POST | `/api/qq/stop` | 停止 QQ 机器人服务 |
 | GET | `/api/qq/logs` | 返回 QQ 会话/运行日志（`since` 可选），供 QQ 页刷新回填 |
@@ -451,10 +463,12 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 （HELLO/Identify/心跳/重连）和 C2C/群聊 @ 消息回复；`web/qq_service.py` 管理
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置模型、
-工作区、群聊 @ 策略，启停服务并查看会话/运行日志；日志通过 SSE `qq-log` 实时推送并支持
-`/api/qq/logs` 回填。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
+根工作区、群聊 @ 策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+`/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
+
+QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合通过临时回复标识、工作区和会话共同绑定 `qq_send_file`。模型只提供文件路径，网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复；同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

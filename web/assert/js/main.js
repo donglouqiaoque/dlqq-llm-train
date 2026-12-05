@@ -564,9 +564,8 @@ async function send() {
   if (state.running || state.starting) return toast('该会话正在生成，请先停止');
   state.starting = true;
   renderComposerPrimary('chat');
-  const remoteChat = selected.backend === 'ollama' || selected.backend === 'openai';
-  if (selected.backend !== 'ollama' && selected.backend !== 'openai' &&
-      !(await ensurePy('chat'))) {
+  const remoteChat = ['ollama', 'openai', 'cli'].includes(selected.backend);
+  if (!remoteChat && !(await ensurePy('chat'))) {
     state.starting = false;
     renderComposerPrimary('chat');
     return;
@@ -575,7 +574,7 @@ async function send() {
       selected.backend !== 'openai') {
     state.starting = false;
     renderComposerPrimary('chat');
-    return toast('本地字符级模型不支持图片');
+    return toast('当前模型只支持文本');
   }
   state.loaded = true;
   state.config = cfgName;
@@ -1117,7 +1116,7 @@ async function startupDetect() {
   const mask = $('#bootMask');
   const statusEl = $('#bootStatus');
   const progressEl = $('#bootProgress');
-  const total = 4;
+  const total = 5;
   let done = 0;
   const renderProgress = () => {
     if (progressEl) {
@@ -1143,6 +1142,7 @@ async function startupDetect() {
     await runStep('RAGFlow（知识库列表）', () => detectRagflowEnv());
     await runStep('MCP 服务器', () => detectMcpServers());
     await runStep('API 模型', () => detectOpenAIApis());
+    await runStep('CLI 环境和模型', () => detectCli(false));
     if (statusEl) statusEl.textContent = '检测完成';
     await new Promise(resolve => setTimeout(resolve, 150));
   } finally {

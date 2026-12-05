@@ -286,7 +286,7 @@ function trainReset() {
   }
 }
 
-const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'server', 'env',
+const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'cli', 'server', 'env',
                          'config', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
@@ -470,6 +470,7 @@ async function loadChatConfigs() {
   CHAT_CONFIGS = chatRes.configs || [];
   SERVICE_CONFIGS = serviceRes.configs || [];
   const chatLabel = c => c.backend === 'openai' ? `${c.label || c.name}（API）`
+    : c.backend === 'cli' ? c.label
     : c.backend === 'ollama' ? `${c.name}（Ollama）`
     : `${c.name}（本地）`;
   const serviceLabel = c => {
@@ -481,8 +482,7 @@ async function loadChatConfigs() {
     if (c.kind === 'chat') return `${c.name}（对话）`;
     return `${c.name}（Ollama）`;
   };
-  $('#chatConfig').innerHTML = CHAT_CONFIGS.map(c =>
-    `<option value="${c.name}">${chatLabel(c)}</option>`).join('');
+  $('#chatConfig').replaceChildren(...CHAT_CONFIGS.map(c => new Option(chatLabel(c), c.name)));
   $('#srvConfig').innerHTML = '<option value="">全部配置</option>' + SERVICE_CONFIGS.map(c =>
     `<option value="${c.name}">${serviceLabel(c)}</option>`).join('');
   if (oldChat && [...$('#chatConfig').options].some(o => o.value === oldChat)) {

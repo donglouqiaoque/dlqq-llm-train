@@ -13,6 +13,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import common
+import cli_client
 import ollama_client as ollama
 import openai_client
 
@@ -44,7 +45,7 @@ def agent_models():
                         "thinking": model.get("thinking") or
                                     {"supported": None, "values": None,
                                      "default": "off", "mode": "unknown"}})
-    return out
+    return out + cli_client.models()
 def list_configs():
     out = []
     d = os.path.join(ROOT, "properties")
@@ -1694,6 +1695,7 @@ def list_chat_configs(include_api=True):
                             "thinking": model.get("thinking") or
                                         {"supported": None, "values": None,
                                          "default": "off", "mode": "unknown"}})
+        out.extend(cli_client.models())
     return out
 
 

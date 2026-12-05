@@ -14,7 +14,7 @@
 <div class="boot-mask" id="bootMask">
   <div class="boot-spinner"></div>
   <div class="boot-status" id="bootStatus">正在准备检测…</div>
-  <div class="boot-progress" id="bootProgress">已检测 0/4 项，还剩 4 项</div>
+  <div class="boot-progress" id="bootProgress">已检测 0/5 项，还剩 5 项</div>
 </div>
 <header>
   <img src="/logo.png" class="brand" alt="logo">
@@ -27,6 +27,7 @@
   <button data-tab="agent">Agent</button>
   <button data-tab="qq">QQ</button>
   <button data-tab="api">API</button>
+  <button data-tab="cli">CLI</button>
   <button data-tab="server">服务</button>
   <button data-tab="env">环境</button>
   <button data-tab="config">配置</button>
@@ -100,15 +101,41 @@
     </div>
   </section>
 
+  <section id="cli" class="provider-panel">
+    <div class="row">
+      <label for="cliSelect">CLI</label>
+      <select id="cliSelect" style="min-width:220px"></select>
+      <button type="button" id="btnCliDetect">检测模型</button>
+      <span class="muted" id="cliStatus" role="status"></span>
+    </div>
+    <div class="subtabs" aria-label="CLI 视图">
+      <button type="button" id="btnCliModels" class="on" aria-pressed="true" aria-controls="cliModelsRow">模型</button>
+      <button type="button" id="btnCliLogs" aria-pressed="false" aria-controls="cliLog">日志</button>
+    </div>
+    <div class="row api-models-row" id="cliModelsRow">
+      <label>模型</label>
+      <div class="siglist" id="cliModels">
+        <div class="empty">启动时自动检测，或点【检测模型】</div>
+      </div>
+    </div>
+    <div class="row" id="cliLogControls" hidden>
+      <label for="cliLogCall">调用</label>
+      <select id="cliLogCall"><option value="">跟随最新调用</option></select>
+      <span id="cliLogNotice" class="muted" role="status"></span>
+    </div>
+    <div class="log xterm-log" id="cliLog" aria-label="CLI 调用输出" hidden></div>
+  </section>
+
   <section id="qq">
     <div class="row oneline">
-      <label>模型</label>
-      <div class="select-scroll"><select id="qqModel"></select></div>
-      <label>工作区</label>
-      <select id="qqWorkspace"></select>
       <button class="primary" id="btnQqStart">启动QQ</button>
       <button class="danger" id="btnQqStop" disabled>停止</button>
       <span class="muted" id="qqState">未运行</span>
+    </div>
+    <div class="row oneline">
+      <label for="qqRoot">根工作区</label>
+      <output id="qqRoot" class="muted"></output>
+      <button id="btnQqMove">浏览工作区目录</button>
     </div>
     <div class="row oneline">
       <label>AppID 环境变量</label>
@@ -122,22 +149,37 @@
       <button id="btnQqSave">保存配置</button>
     </div>
     <div class="muted qqhelp">
-      QQ 服务在本机 Agent 中运行，会使用本机内置工具和已启用的 MCP 工具；
+      QQ 机器人可调用内置工具和 MCP 工具，也可将当前工作区的文件作为附件回复到群聊或私聊。
       凭据只从环境变量读取，不写入配置。修改环境变量后需重启 WebUI。
     </div>
     <div class="subtabs">
       <button data-qq-pane="chat" class="on">会话</button>
       <button data-qq-pane="log">日志</button>
       <div class="spacer"></div>
-      <button id="btnQqClear">清空</button>
+      <button id="btnQqClear">清空日志</button>
     </div>
-    <div class="srvpane msgs" id="qqChat">
-      <div class="empty">启动 QQ 服务后，这里显示 QQ 用户与 Agent 的对话</div>
+    <div class="chatlayout" id="qqLayout">
+      <aside class="chatside agent-side">
+        <div class="panehead">工作区与会话</div>
+        <div class="workspace-list agent-tree" id="qqTree"></div>
+      </aside>
+      <div class="chatmain">
+        <div class="row" id="qqSessionBar">
+          <span id="qqSessionTitle">选择会话</span>
+          <select id="qqModel" hidden></select>
+          <select id="qqThinking" hidden></select>
+          <div class="qq-model-scroll">
+            <button type="button" class="btn-model" id="btnQqModel" aria-label="选择模型与思考等级" disabled>选择模型 ▾</button>
+          </div>
+          <button id="btnQqUseSession" disabled>设为当前会话</button>
+        </div>
+        <div class="msgs" id="qqChat"></div>
+      </div>
     </div>
     <div class="srvpane log" id="qqLog" style="display:none"></div>
   </section>
 
-  <section id="api">
+  <section id="api" class="provider-panel">
     <div class="row">
       <label>API</label>
       <select id="apiSelect" style="min-width:220px"></select>

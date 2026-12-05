@@ -16,6 +16,7 @@ import common
 import dsh_session_import
 
 from webui_state import *  # noqa: F401,F403
+from qq_workspaces import QQ_SPACES
 
 
 def _write_json_atomic(path, data, indent=2):
@@ -189,6 +190,8 @@ def remember_last_session(sid, kind, workspace_id=""):
             if not wid:
                 data = load_session(sid) or {}
                 wid = str(data.get("workspace_id") or "").strip()
+            if wid.startswith("qq-"):
+                return
             if not wid:
                 wid = str((default_workspace(reg) or {}).get("id") or "")
             if not wid:
@@ -215,6 +218,8 @@ def default_workspace(registry=None):
 
 
 def find_workspace(wid):
+    if str(wid).startswith("qq-"):
+        return QQ_SPACES.workspace(wid)
     for w in load_workspace_registry().get("workspaces") or []:
         if w.get("id") == wid:
             return w
@@ -238,7 +243,7 @@ def add_workspace(path, title=""):
     return w
 
 
-def pick_workspace_folder():
+def pick_workspace_folder(initial_path=""):
     """在 WebUI 所在桌面弹出原生目录选择框，返回绝对路径。"""
     if os.name != "nt":
         raise ValueError("当前系统不支持原生目录选择")
@@ -249,7 +254,7 @@ def pick_workspace_folder():
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
         "Add-Type -AssemblyName System.Windows.Forms;"
         "$owner=New-Object System.Windows.Forms.Form;"
-        "$owner.Text='选择 Agent 工作区目录';"
+        "$owner.Text='浏览工作区目录';"
         "$owner.TopMost=$true;"
         "$owner.ShowInTaskbar=$false;"
         "$owner.FormBorderStyle=[System.Windows.Forms.FormBorderStyle]::None;"
@@ -260,7 +265,8 @@ def pick_workspace_folder():
         "$owner.Show();"
         "$owner.Activate();"
         "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-        "$d.Description='选择 Agent 工作区目录';"
+        "$d.Description='浏览工作区目录';"
+        "if($env:DLQQ_PICK_INITIAL){$d.SelectedPath=$env:DLQQ_PICK_INITIAL};"
         "$d.ShowNewFolderButton=$true;"
         "if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK)"
         "{[Console]::Out.Write($d.SelectedPath)};"
@@ -269,7 +275,8 @@ def pick_workspace_folder():
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
-        capture_output=True, timeout=300, creationflags=flags)
+        capture_output=True, timeout=300, creationflags=flags,
+        env=dict(os.environ, DLQQ_PICK_INITIAL=initial_path))
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(err or "目录选择窗口打开失败")
@@ -580,6 +587,8 @@ def list_sessions(kind=None, workspace=None):
             with open(os.path.join(d, name), "r", encoding="utf-8") as f:
                 data = json.load(f)
             item_kind = data.get("kind") or "chat"
+            if str(data.get("workspace_id") or "").startswith("qq-"):
+                continue
             if kind and item_kind != kind:
                 continue
             if item_kind == "agent":
@@ -868,6 +877,10 @@ def save_session(body):
     if kind == "agent":
         reg = load_workspace_registry()
         wid = str(body.get("workspace_id") or "").strip()
+        if str((old or {}).get("workspace_id") or "").startswith("qq-"):
+            wid = old["workspace_id"]
+        if wid.startswith("qq-") and not QQ_SPACES.owns(wid, sid):
+            raise ValueError("QQ 会话与工作区不匹配")
         if not wid and old:
             wid = str(old.get("workspace_id") or "")
         if not find_workspace(wid):
@@ -1033,6 +1046,8 @@ def save_session(body):
 
 
 def delete_session(sid, confirm_workspace=None, confirm_name=None):
+    if QQ_SPACES.manages_session(sid):
+        return False
     path = _session_path(sid)
     if not path or not os.path.isfile(path):
         return False
@@ -1055,19 +1070,8 @@ def delete_session(sid, confirm_workspace=None, confirm_name=None):
         if (str(confirm_workspace or "").strip() != expected_workspace or
                 str(confirm_name or "").strip() != expected_name):
             return False
-    with SESSION_LOCK:
-        try:
-            os.remove(path)
-        except OSError:
-            # 某些隐藏缓存目录不允许删除文件；清空后 list/load 会忽略它。
-            try:
-                with open(path, "w", encoding="utf-8"):
-                    pass
-            except OSError:
-                return False
-    cleanup_attachments(sid)
-    cleanup_dsh_import(sid)
-    clear_agent_checkpoint(sid)
+    if not remove_session_files(sid):
+        return False
     # 删除会话后同步清掉“最近会话”指针，否则重启会去打开一个不存在的
     # session，看起来像新会话或工作区状态丢失。
     try:
@@ -1088,6 +1092,27 @@ def delete_session(sid, confirm_workspace=None, confirm_name=None):
             save_workspace_registry(reg)
     except (OSError, TypeError, ValueError):
         pass
+    return True
+
+
+def remove_session_files(sid):
+    path = _session_path(sid)
+    if not path:
+        return False
+    with SESSION_LOCK:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            try:
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            except OSError:
+                return False
+    cleanup_attachments(sid)
+    cleanup_dsh_import(sid)
+    clear_agent_checkpoint(sid)
     return True
 
 
@@ -1317,6 +1342,8 @@ def move_session(sid, workspace_id):
     """把 Agent 会话移动到另一个工作区；下一次 tools/call 自动使用新路径。"""
     data = load_session(sid)
     if not data or (data.get("kind") or "chat") != "agent":
+        return None
+    if any(str(w).startswith("qq-") for w in (workspace_id, data.get("workspace_id"))):
         return None
     target = find_workspace(workspace_id)
     if not target:

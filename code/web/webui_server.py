@@ -23,6 +23,8 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote, urlsplit
 
 import common
+import cli_client
+import cli_logs
 import agent_tools
 import dsh_session_import
 import ollama_client as ollama
@@ -71,6 +73,9 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def _sse(self, event, data):
+        qq_turn = getattr(self, "_qq_turn", None)
+        if qq_turn is not None:
+            qq_turn.record(event, data)
         if getattr(self, "_sse_client_gone", False):
             return
         payload = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -215,6 +220,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/configs":
             self._json({"ok": True, "configs": list_configs()})
+        elif path == "/api/cli":
+            self._json({"ok": True, "tools": cli_client.status(refresh=True)})
+        elif path == "/api/cli/logs":
+            try:
+                cursor = int(qs.get("cursor", ["0"])[0])
+            except ValueError:
+                return self._err(400, "日志游标无效")
+            self._json({"ok": True, **cli_logs.snapshot(qs.get("call", [""])[0],
+                                                       qs.get("previous", [""])[0], cursor)})
         elif path == "/api/sessions":
             reg = load_workspace_registry()
             sid = (qs.get("id") or [""])[0]
@@ -395,15 +409,22 @@ class Handler(BaseHTTPRequestHandler):
                         "local_tools": agent_tools.metadata(),
                         "status": load_mcp_status()})
         elif path == "/api/qq/config":
-            reg = load_workspace_registry()
+            qq_service.QQ.refresh_workspace_names()
             self._json({
                 "ok": True,
                 "config": qq_service.load_qq_config(),
                 "status": qq_service.QQ.status(),
-                "models": qq_service.qq_models(),
-                "workspaces": reg.get("workspaces") or [],
-                "default_workspace": default_workspace(reg),
+                "models": qq_service.prepare_qq_models(),
+                **QQ_SPACES.snapshot(),
             })
+        elif path == "/api/qq/workspaces":
+            self._json({"ok": True, **QQ_SPACES.snapshot()})
+        elif path == "/api/qq/history":
+            wid = (qs.get("workspace") or [""])[0]
+            sid = (qs.get("session") or [""])[0]
+            if not QQ_SPACES.owns(wid, sid):
+                return self._err(404, "此 QQ 工作区没有该会话")
+            self._json({"ok": True, "history": (load_session(sid) or {}).get("history") or []})
         elif path == "/api/qq/logs":
             since = (qs.get("since") or ["0"])[0]
             self._json({"ok": True, "status": qq_service.QQ.status(),
@@ -598,7 +619,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "items": items})
             elif path == "/api/workspaces/pick":
                 try:
-                    picked = pick_workspace_folder()
+                    initial = QQ_SPACES.snapshot()["root"] if body.get("scope") == "qq" else ""
+                    picked = pick_workspace_folder(initial)
                 except Exception as e:
                     return self._err(500, f"{type(e).__name__}: {e}")
                 self._json({"ok": True, "path": picked or ""})
@@ -671,6 +693,34 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(400, f"{type(e).__name__}: {e}")
                 self._json({"ok": True, "config": cfg,
                             "status": qq_service.QQ.status()})
+            elif path == "/api/qq/root":
+                try:
+                    qq_service.QQ.move_root(body.get("path"))
+                except (OSError, ValueError) as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True, **QQ_SPACES.snapshot()})
+            elif path == "/api/qq/workspace/name":
+                try:
+                    QQ_SPACES.rename(body.get("workspace_id"), body.get("name"))
+                except ValueError as exc:
+                    return self._err(400, str(exc))
+                self._json({"ok": True})
+            elif path in ("/api/qq/session/rename", "/api/qq/session/delete", "/api/qq/session/model"):
+                try:
+                    qq_service.QQ.edit_session(str(body.get("workspace_id") or ""),
+                                               str(body.get("session_id") or ""),
+                                               path.rsplit("/", 1)[1], body)
+                except (ValueError, OSError) as exc:
+                    return self._err(400, str(exc))
+                self._json({"ok": True})
+            elif path == "/api/qq/session":
+                wid = str(body.get("workspace_id") or "")
+                peer = next((w for w in QQ_SPACES.snapshot()["workspaces"] if w["id"] == wid), None)
+                if not peer:
+                    return self._err(404, "QQ 工作区不存在")
+                _, sid, reply = QQ_SPACES.route(peer["kind"], peer["target"], str(body.get("command") or ""))
+                qq_service.QQ.log("session", reply, {"workspace_id": wid, "session_id": sid})
+                self._json({"ok": True, "reply": reply, **QQ_SPACES.snapshot()})
             elif path == "/api/qq/start":
                 try:
                     qq_service.QQ.start(body.get("config") or body)
@@ -859,6 +909,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat(self, body, qs, lan=False):
         raw_cfg = str(body.get("config") or "").strip()
+        if raw_cfg.startswith("cli:"):
+            if lan:
+                return self._err(403, "CLI 仅限本地控制台")
+            return self._chat_cli(raw_cfg, body)
         if raw_cfg.startswith("api:"):
             api_id, upstream = parse_openai_model(raw_cfg)
             if not api_id or not upstream:
@@ -970,6 +1024,32 @@ class Handler(BaseHTTPRequestHandler):
                         break
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
+
+    def _chat_cli(self, name, body):
+        msgs = body.get("messages") or []
+        if not msgs and body.get("text"):
+            msgs = [{"role": "user", "content": body["text"]}]
+        if not isinstance(msgs, list) or not msgs:
+            return self._err(400, "消息为空")
+        msgs = merge_session_history(_session_id(body.get("session_id")), msgs,
+                                     body.get("history_start"))
+        self._sse_start()
+        try:
+            self._sse("meta", {"model": name, "config": name, "info": {"backend": "cli"}})
+
+            def heartbeat():
+                # fetch 中止后，下一次心跳触发断线清理并结束 CLI 子进程。
+                self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+                return False
+
+            answer = cli_client.reply(name, msgs, [], heartbeat, body.get("thinking"))["content"]
+            self._sse("token", {"text": answer})
+            self._sse("done", {"text": answer})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._sse("error", {"error": str(exc)})
 
     def _chat_ollama(self, cfg, body, text, lan=False):
         """把 WebUI 的对话请求转给 Ollama，并把 SSE 转成前端 token 事件。"""
@@ -1469,6 +1549,14 @@ class Handler(BaseHTTPRequestHandler):
             tag = upstream
             backend = "openai"
             model_label = f"{api['name']}/{upstream}"
+        elif model.startswith("cli:"):
+            try:
+                cli_info = cli_client.model_info(model)
+            except ValueError as exc:
+                return self._err(400, str(exc))
+            backend = "cli"
+            tag = model
+            model_label = cli_info["label"]
         else:
             if not ollama.is_remote(model):
                 return self._err(400, "Agent 只支持 Ollama 模型或 API 服务")
@@ -1491,6 +1579,9 @@ class Handler(BaseHTTPRequestHandler):
             msgs = [{"role": "user", "content": text}]
         thinking = _thinking_level(body.get("thinking"))
         thinking_info = openai_model_thinking(api, upstream) if backend == "openai" else {}
+        requested_level = body.get("thinking")
+        if isinstance(requested_level, str) and requested_level in (thinking_info.get("reasoning_efforts") or {}):
+            thinking = requested_level
 
         # 浏览器刷新/关闭标签会断开 SSE；Agent 轮次仍要后台跑完并落盘。
         self._sse_ignore_broken = True
@@ -1512,6 +1603,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(local_requested, list):
                 local_requested = None
             local_defs = agent_tools.definitions_for(local_requested)
+            qq_key = str(body.get("qq_reply_key") or "")
+            qq_wid = str(body.get("workspace_id") or "")
+            qq_sid = _session_id(body.get("session_id"))
+            if qq_key and qq_service.QQ.file_sender(qq_key, qq_wid, qq_sid):
+                local_defs = [*local_defs, qq_service.SEND_FILE_TOOL]
             current_catalog_names = []
             # 本轮运行期间的 MCP 工具目录基线：下一 step 发现新增/删除时，
             # 立即把更新注入当前 messages，而不是等下一轮会话。
@@ -1607,7 +1703,11 @@ class Handler(BaseHTTPRequestHandler):
                     return False
                 if tool_errors:
                     # 服务器暂时不可用不等于工具被删除：保留旧声明，等恢复。
-                    return True
+                    # 内置工具的可用性独立于 MCP，尤其是仅在有效 QQ 回复中挂载的发送文件。
+                    return {n for n, r in snap_routes.items() if isinstance(r, dict)
+                            and r.get("server_id") == agent_tools.LOCAL_SERVER_ID} == {
+                                n for n, r in allowed_tool_server.items()
+                                if r.get("server_id") == agent_tools.LOCAL_SERVER_ID}
                 return (_json_signature(snap_tools) == _json_signature(tools) and
                         _json_signature(snap_routes) ==
                         _json_signature(allowed_tool_server))
@@ -1775,7 +1875,10 @@ class Handler(BaseHTTPRequestHandler):
             # 避免恢复轮次时又切回旧 tools 前缀。
             if isinstance(session, dict):
                 cp_tool_snapshot = session.get("tool_snapshot")
+                # QQ 回复工具和 MCP 按本轮重建，不能从中断前的旧目录恢复收发能力。
                 if (isinstance(cp_tool_snapshot, dict) and
+                        not qq_key and
+                        qq_service.SEND_FILE_NAME not in (cp_tool_snapshot.get("routes") or {}) and
                         _json_signature(cp_tool_snapshot) !=
                         _json_signature(tool_snapshot)):
                     tool_snapshot = cp_tool_snapshot
@@ -1812,10 +1915,23 @@ class Handler(BaseHTTPRequestHandler):
                 wid = str(session.get("workspace_id") or "")
             if not wid:
                 wid = str(body.get("workspace_id") or "").strip()
+            requested = str(body.get("workspace_id") or "")
+            if requested.startswith("qq-") and QQ_SPACES.owns(requested, session_id):
+                # 旧版 QQ 的首个会话仍记录着手选的 Agent 工作区。
+                wid = requested
+            if wid.startswith("qq-") and not QQ_SPACES.owns(wid, session_id):
+                raise ValueError("QQ 会话与工作区不匹配")
             workspace = find_workspace(wid) or default_workspace(reg)
+            if wid.startswith("qq-"):
+                self._qq_turn = qq_service.QQTurn()
+                history = list((session or {}).get("history") or [])
+                history.append({"role": "user", "content": msgs[-1]["content"],
+                                "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                save_session({"id": session_id, "kind": "agent", "workspace_id": wid,
+                              "history": history, "model": model_label})
             # 新会话的第一条消息在进入模型前先落一次 session：即使前端首轮保存
             # 失败、生成中被刷新或进程重启，会话也已经带上工作区和用户消息。
-            if session_id and (not isinstance(session, dict)
+            if session_id and not wid.startswith("qq-") and (not isinstance(session, dict)
                                or (not session.get("history")
                                    and not session.get("model_history"))):
                 try:
@@ -2439,7 +2555,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 同步写进 history，刷新后仍能看到结果（正常在线时前端随后
                 # 会用带 steps 的完整时间线覆盖它）。
                 ui_updates = {}
-                if extra_text and getattr(self, "_sse_client_gone", False):
+                if extra_text and (wid.startswith("qq-") or getattr(self, "_sse_client_gone", False)):
                     current = load_session(session_id) or {}
                     ui_history = list(current.get("history") or [])
                     last = ui_history[-1] if ui_history else None
@@ -2454,6 +2570,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "%Y-%m-%d %H:%M:%S.%f")[:-3],
                         })
                         ui_updates["history"] = ui_history
+                        if wid.startswith("qq-"):
+                            ui_history[-1]["steps"] = self._qq_turn.history()
                 try:
                     saved = save_session_model_history(
                         session_id, history_messages,
@@ -2663,9 +2781,15 @@ class Handler(BaseHTTPRequestHandler):
                            "stream": True, "max_tokens": output_budget}
                 if tools:
                     payload["tools"] = tools
-                context_total = (openai_model_context(api, upstream)
-                                 if backend == "openai" else
-                                 (ollama.model_context(tag) or 1000000))
+                context_total = 1000000
+                if backend == "openai":
+                    context_total = openai_model_context(api, upstream)
+                elif backend == "ollama":
+                    context_total = ollama.model_context(tag) or context_total
+                elif cli_info.get("context"):
+                    context_total = cli_info["context"]
+                    output_budget = min(output_budget, context_total // 4)
+                    payload["max_tokens"] = output_budget
                 if backend == "openai":
                     compacted = compact_with_progress(
                         messages, context_total, base_output_budget,
@@ -2742,13 +2866,19 @@ class Handler(BaseHTTPRequestHandler):
                         persist_agent_model_history()
                         self._sse("error", {"error": f"API 返回错误：{e.body[:500]}"})
                         return
+                elif backend == "cli":
+                    delta = cli_client.reply(model, messages, tools, agent_cancelled,
+                                             body.get("thinking"), source="QQ" if wid.startswith("qq-") else "Agent")
+                    finish = "tool_calls" if delta.get("tool_calls") else "stop"
+                    events = [{"choices": [{"delta": delta, "finish_reason": finish}]}]
+                    conn = None
                 else:
                     payload.update(ollama_thinking_payload(
                         ollama.model_thinking(tag), thinking))
                     payload["messages"] = _resolve_dsh_media_messages(
                         payload.get("messages"), session_id)
                     conn, resp = ollama.open_chat(payload, timeout=600)
-                if resp.status < 200 or resp.status >= 300:
+                if conn is not None and not 200 <= resp.status < 300:
                     raw = resp.read().decode("utf-8", errors="replace")
                     conn.close()
                     if (backend == "openai" and overflow_retries < 1 and
@@ -2771,7 +2901,9 @@ class Handler(BaseHTTPRequestHandler):
                 call_usage = None
                 stream_error = ""
                 try:
-                    for obj in ollama.iter_sse(resp):
+                    if conn is not None:
+                        events = ollama.iter_sse(resp)
+                    for obj in events:
                         if agent_cancelled():
                             break
                         if backend == "openai":
@@ -2835,7 +2967,8 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     raise
                 finally:
-                    conn.close()
+                    if conn is not None:
+                        conn.close()
                 if agent_cancelled():
                     persist_agent_model_history()
                     self._sse("done", {"text": "".join(parts), "stopped": True,
@@ -2927,7 +3060,11 @@ class Handler(BaseHTTPRequestHandler):
                                 started_tool_calls.add(str(call.get("id") or ""))
                                 save_agent_started_calls(
                                     session_id, started_tool_calls)
-                                text, is_error = agent_tools.execute(name, args)
+                                if name == qq_service.SEND_FILE_NAME:
+                                    text, is_error = qq_service.QQ.send_workspace_file(
+                                        qq_key, qq_wid, qq_sid, args)
+                                else:
+                                    text, is_error = agent_tools.execute(name, args)
                             else:
                                 tool_server = next(
                                     (s for s in server_entries
@@ -2989,7 +3126,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 不额外追加一条重复所有工具结果的 user 消息；那会把
                     # 每轮工具结果再写一遍，既膨胀上下文又拉低 prompt cache。
                     # 只有本地 Ollama/Qwen 的续跑兼容逻辑需要这条提示。
-                    if backend != "openai":
+                    if backend == "ollama":
                         result_text = "\n\n".join(
                             f"【{name}】\n{text}" for name, text in round_results)
                         messages.append({"role": "user", "content":
@@ -3093,6 +3230,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         finally:
             if agent_runtime is not None:
+                self._qq_turn = None
                 _agent_runtime_unregister(
                     locals().get("session_id") or "", agent_runtime)
 
