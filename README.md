@@ -54,7 +54,7 @@
 | 标签 | 用途 |
 |---|---|
 | 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
-| 对话 | 选配置，直接打字；回复逐字出现，可随时【停止】 |
+| 对话 | 选配置，直接打字；回复逐字出现，思考显示为与 Agent 相同的可折叠时间线并随会话保存，可随时【停止】 |
 | Agent | 选择支持工具调用的 API 模型；可带 MCP 工具和内置 RAGFlow 知识库检索工具，也可不选工具直接对话 |
 | QQ | 启动 QQ 官方机器人服务；QQ 消息交给本机 Agent 处理，可调用本机内置工具和 MCP 工具，页面实时显示对话与运行日志 |
 | API | 接入任意 OpenAI 兼容服务，只保存 API Key 的环境变量名 |
@@ -71,10 +71,6 @@
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
 > 托盘菜单还可以重新打开 WebUI、打开启动日志和安装目录；`.cache\launcher.log` 记录启动输出。
 > 每个模型目录里的权重文件带同名 `.sha256`，可在「签名」页核对后再加载。
-
-局域网里的手机 / 其它电脑可以打开 `http://<本机IP>:49135/`：那是**只读对话页**，
-不需要 token，只能选配置聊天，训练、配置、签名都看不到。第一次启动可能要在
-Windows 防火墙里允许 Python 访问**专用网络**；不想开局域网页面就 `start.exe --no-lan`。
 
 命令行不再是使用入口：`--config` / `--parent-pid` 这些参数只由 WebUI 内部调用。
 
@@ -184,7 +180,6 @@ script\make_release\make_release_env.ps1
 - 统一在「环境」页检测，训练 / 对话 / 服务页的快捷检测按钮也只是检测同一个项目 Python；
 - 检测内容包括：Python 版本、位数、torch / numpy / transformers、pip / ensurepip、CUDA；
 - 缺少训练依赖时，训练 / 对话 / 服务按钮不会启动，先到「环境」页安装；
-- 局域网对话页没有环境页，发送时会自动检测项目 Python，失败会返回明确错误；
 - 不再存在“每个配置对应不同 Python”的情况，因此也没有多解释器冲突。
 
 ### 环境不对时会怎样
@@ -703,8 +698,8 @@ code\                   所有 Python
   config\version.json   project_name / version（打开发行包时读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web\                  WebUI 实现模块
-    webui_main.py       端口绑定、HTTP 服务、局域网页和退出清理
-    webui_server.py     HTTP Handler / LANHandler 与全部 API/SSE 路由
+    webui_main.py       端口绑定、HTTP 服务和退出清理
+    webui_server.py     HTTP Handler 与全部 API/SSE 路由
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
     webui_mcp.py        MCP 配置、状态、重连和健康监控
@@ -746,7 +741,6 @@ web\                    前端页面（由 webui.py 托管）
       rag.js            RAGFlow 配置、工作流、检索测试和流程日志
       qq.js             QQ 机器人配置、启停、会话和运行日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
-  chat.html             局域网只读对话页
   libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties\             四个训练配置
 res\                    语料目录（不进版本库）
@@ -970,7 +964,7 @@ QQ 会话标题栏保持单行，长模型名可横向滚动。点击模型按�
 在 QQ 里发 `/session` 查看本聊天的编号和当前会话，`/session new [名称]` 新建并立即切换，`/session 2` 或 `/session use 2` 切到编号 2。开启群聊 @ 时，这些指令也需 @机器人。重启后继续使用上次选择。升级前的聊天在再次收到该目标消息时沿用原会话标识，作为会话 1。
 
 QQ 接入使用本机 Python 标准库实现 WebSocket，不依赖 Node/MCP；需要能访问
-`bots.qq.com` 和 `api.sgroup.qq.com`。群聊默认只有 @机器人时才会处理，可在 QQ 页关闭该选项。
+`bots.qq.com` 和 `api.sgroup.qq.com`。群聊默认只有 @机器人时才会处理，@其他群成员不会触发回复；可在 QQ 页关闭该选项。
 协议客户端在实现时参考了 QQ 官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时
 没有使用、也没有分发该官方 Node.js SDK；详情和其 MIT 许可证见「版权鸣谢」和
 `licenses\QQBOT-NODEJS-MIT.txt`。
@@ -1159,6 +1153,8 @@ API Key 环境变量名
 配置保存在 `.cache\openai_apis.json`；检测结果保存在 `.cache\openai_status.json`。
 **只保存环境变量名，不保存 Key 本身**；实际 Key 请在启动 WebUI 前设置到进程环境，例如：
 Ollama 等本地服务可以把环境变量名留空，此时不发送 `Authorization`。
+访问外部 API 时会遵循系统代理（Windows Internet 设置或 `HTTP_PROXY` / `HTTPS_PROXY`），
+本机回环地址仍直连；如果 `api.openai.com` 需要代理，确保 WebUI 进程能继承代理设置。
 
 ```bat
 set OPENAI_API_KEY=sk-...

@@ -18,6 +18,8 @@ import re
 import time
 from http.client import HTTPConnection, HTTPSConnection
 from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
 
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 VERSION_RE = re.compile(r"/v\d+(?:\.\d+)?$")
@@ -145,15 +147,72 @@ def embeddings_url(api):
     return base + "/v1/embeddings"
 
 
+def _is_loopback_host(host):
+    host = str(host or "").strip().lower()
+    return (host in ("localhost", "::1") or host.startswith("127.")
+            or host == "0.0.0.0")
+
+
+def _has_system_proxy():
+    """检测环境变量或 Windows Internet 设置中是否配置了代理。"""
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return False
+    return any(proxies.get(key) for key in ("http", "https", "all"))
+
+
+class _ProxyConnection:
+    """用 urllib 走系统代理，同时保持 http.client 的调用接口。
+
+    openai_client 原来直接用 http.client，绕过了 Windows 的 Internet 设置，
+    在需要通过 127.0.0.1:7897 等系统代理访问 api.openai.com 的机器上会一直
+    连接超时。这里只对非回环地址启用代理，本地 Ollama 仍走直连。
+    """
+
+    def __init__(self, url, timeout):
+        self.url = url
+        self.timeout = timeout
+        self.resp = None
+        self._parts = urlsplit(url)
+
+    def request(self, method, path, body=None, headers=None):
+        target = f"{self._parts.scheme}://{self._parts.netloc}{path}"
+        clean = dict(headers or {})
+        # urllib 会自行计算长度；重复的 Content-Length 会被部分代理拒绝。
+        clean.pop("Content-Length", None)
+        req = urllib.request.Request(
+            target, data=body, headers=clean, method=method)
+        try:
+            self.resp = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            # urlopen 对 4xx/5xx 抛异常，但调用方需要按原 http.client
+            # 语义读取状态码和错误正文，因此把异常本身当作 response。
+            self.resp = exc
+
+    def getresponse(self):
+        return self.resp
+
+    def close(self):
+        resp, self.resp = self.resp, None
+        if resp is not None:
+            try:
+                resp.close()
+            except OSError:
+                pass
+
+
 def _connection(url, timeout):
     parts = urlsplit(url)
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    if not _is_loopback_host(parts.hostname) and _has_system_proxy():
+        return _ProxyConnection(url, timeout), path
     if parts.scheme == "https":
         conn = HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout)
     else:
         conn = HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
-    path = parts.path or "/"
-    if parts.query:
-        path += "?" + parts.query
     return conn, path
 
 

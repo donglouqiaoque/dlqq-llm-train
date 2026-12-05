@@ -14,7 +14,7 @@
 
 ## 1. Hard rules
 
-Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Chat, Agent and QQ use the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The LAN model list and bridge exclude CLI adapters.
+Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Chat, Agent and QQ use the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The bridge excludes CLI adapters.
 
 Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
@@ -160,8 +160,8 @@ code/                   all Python
   config/version.json   project_name / version (read by the release script)
   webui.py              local web service entry: sets module path and calls main
   web/                  WebUI implementation modules
-    webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
-    webui_server.py     HTTP Handler / LANHandler and all API/SSE routes
+    webui_main.py       port binding, HTTP service and shutdown cleanup
+    webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
@@ -204,7 +204,6 @@ web/                    frontend, served by webui.py (no separate web server)
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
       main.js           chat UI, training controls, startup initialization, SSE sync
-  chat.html             LAN read-only chat page (served by LANHandler)
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties/             four training configs (open-sourced, comments written for outsiders)
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
@@ -291,11 +290,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   kernel kills every process in the job — even if the tray process is force-killed mid-run.
 - **Ports**: the console defaults to `127.0.0.1:49134`; if busy it does **not** switch ports
   silently — it asks for a new port, and an empty Enter exits (`--port` behaves the same way).
-  The LAN read-only chat page defaults to `0.0.0.0:49135` (`--lan-port` changes it, `--no-lan`
-  disables it; if busy it only warns and continues).
 - **Security**: the console binds `127.0.0.1` only, generates a one-shot token per start and checks
-  it on every `/api/*` call. The LAN port has no token but only serves the chat page,
-  `/api/models` and `POST /api/chat`.
+  it on every `/api/*` call.
 
 ## 4. WebUI API contract (changing it requires updating `web/assert/js/*.js`; update `web/index.html` when markup changes)
 
@@ -376,10 +372,6 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   Successful embeddings become `server-embedding` and are summarized in the Vectors tab.
 - SSE frames are `data: <json>\n\n`; one thread per connection, so new long-lived endpoints
   must consider the thread budget.
-- **LAN port** (`LANHandler`) only allows `GET /`, `/chat.html`, `/logo.ico`, `/logo.png`, `/libs/*`,
-  `/assert/*`, `/api/models`, `/api/chat/configs` and `POST /api/chat`; everything else returns 403.
-  `POST /api/chat` only accepts a `config` that appears in the config list. Changing LAN endpoints
-  means updating `web/chat.html` too.
 
 ## 5. Config (properties) conventions
 
@@ -815,8 +807,7 @@ training config is rejected (it would slow training and may read a half-written 
 - **Too many Agent tools**: selecting 100+ MCP tools consumes a lot of context and makes the model
   more likely to invent a tool name or emit a truncated tool_call; for large files, select only the
   relevant file tools and let the model write in chunks.
-- **The WebUI console is local-only**: it binds `127.0.0.1` with a one-shot token; the LAN side
-  exposes only the read-only chat page (`0.0.0.0:49135`, no auth — anyone on the LAN can chat).
+- **The WebUI console is local-only**: it binds `127.0.0.1` with a one-shot token.
 - **CPU training** is very slow and has no bf16; use it only to smoke-test tiny models.
 
 ## 9. References

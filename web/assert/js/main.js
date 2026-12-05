@@ -230,7 +230,23 @@ function renderChatHistory(state) {
     root.appendChild(more);
   }
   state.history.forEach((m, i) => {
-    renderMsg(m.role, m.content || '', m.ts, state.historyStart + i);
+    const index = state.historyStart + i;
+    if (m.role === 'assistant') {
+      if (Array.isArray(m.steps) && m.steps.length) {
+        agentRenderSavedTurn(m, index, root);
+      } else {
+        const out = agentMsg('assistant', '', m.ts, index, root);
+        const a = agentEnsureAnswer(out);
+        a.raw = m.content || '';
+        a.body.dataset.raw = a.raw;
+        if (typeof renderMarkdown === 'function') renderMarkdown(a.body, a.raw);
+        else a.body.textContent = a.raw;
+        out.turn.classList.remove('running');
+        out.title.textContent = m.duration ? `已完成 · 用时 ${m.duration}` : '已完成';
+      }
+    } else {
+      agentMsg('user', m.content || '', m.ts, index, root, '你');
+    }
   });
   HISTORY_RENDER_LOCK = false;
 }
@@ -597,13 +613,16 @@ async function send() {
   state.historyOutline = (state.historyOutline || []).concat([{
     index: userIndex, ts: userTs, prompt: text.slice(0, 80),
   }]);
-  renderMsg('user', userContent, userTs, userIndex);
+  const root = chatStateRoot(state);
+  if (root.parentNode !== $('#chatBox')) $('#chatBox').replaceChildren(root);
+  agentMsg('user', userContent, userTs, userIndex, root, '你');
   clearImages('chat');
   clearFiles('chat');
   updateChatContextMeter();
   renderConversationRail('chat');
-  const { body, bubble, think } = renderMsg('assistant', '');
-  bubble.classList.add('typing');
+  const out = agentMsg('assistant', '', null, null, root);
+  out.turn.classList.add('running');
+  out.title.textContent = '运行中…';
   state.running = true;
   state.abort = new AbortController();
   chatAbort = state.abort;
@@ -616,8 +635,11 @@ async function send() {
   try {
     // 本地字符级模型只接收当前一句；附件路径已经拼进 userContent，必须一起给它。
     const localText = typeof userContent === 'string' ? userContent : text;
+    const modelHistory = remoteChat
+      ? state.history.map(({ steps, ...item }) => item)
+      : state.history;
     const payload = remoteChat
-      ? { config: cfgName, messages: state.history,
+      ? { config: cfgName, messages: modelHistory,
           history_start: state.historyStart,
           session_id: sid, thinking: state.thinking }
       : { config: cfgName, text: localText };
@@ -626,7 +648,13 @@ async function send() {
       // 本地小模型默认只发当前这一句；Ollama/API 后端发送完整 messages
       body: JSON.stringify(payload),
       signal: state.abort.signal });
-    if (!resp.ok) { body.textContent = '请求失败：' + (await resp.text()); return; }
+    if (!resp.ok) {
+      const a = agentEnsureAnswer(out);
+      a.raw = '请求失败：' + (await resp.text());
+      out.failed = true;
+      flushStreamMarkdown(a.body, a.raw);
+      return;
+    }
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -653,29 +681,30 @@ async function send() {
           }
         }
         else if (ev[1] === 'reasoning') {
-          if (think) {
-            think.box.style.display = '';
-            think.box.open = false;
-            think.pre.textContent += data.text || '';
-            updateChatThinkPreview(think);
-            chatScrollIf(stick);
-          }
+          const think = agentEnsureThink(out);
+          agentThinkText(think).textContent += data.text || '';
+          agentUpdateThinkPreview(think);
+          chatScrollIf(stick);
         } else if (ev[1] === 'token') {
           acc += data.text;
-          body.dataset.raw = acc;
-          scheduleStreamMarkdown(body, acc);
+          const a = agentEnsureAnswer(out);
+          a.raw += data.text;
+          a.body.dataset.raw = a.raw;
+          scheduleStreamMarkdown(a.body, a.raw);
           if (active) updateChatContextMeter(acc);
           chatScrollIf(stick);
         } else if (ev[1] === 'done') {
           sawDone = true;
           acc = data.text || acc;
-          body.dataset.raw = acc;
-          if (data.reasoning && think && !think.pre.textContent) {
-            think.box.style.display = '';
-            think.pre.textContent = data.reasoning;
-            updateChatThinkPreview(think);
+          if (data.reasoning) {
+            const think = agentEnsureThink(out);
+            const text = agentThinkText(think);
+            if (!text.textContent) text.textContent = data.reasoning;
+            agentUpdateThinkPreview(think);
           }
-          flushStreamMarkdown(body, acc);
+          const a = agentEnsureAnswer(out);
+          if (data.text) a.raw = data.text;
+          flushAgentAnswers(out);
           if (data.usage) {
             state.usage = data.usage;
             state.usageModel = state.model;
@@ -691,36 +720,62 @@ async function send() {
           chatScrollIf(stick);
         } else if (ev[1] === 'error') {
           sawError = true;
+          out.failed = true;
+          const a = agentEnsureAnswer(out);
           const notice = '错误：' + (data.error || '未知错误');
-          acc = acc ? acc + '\n\n' + notice : notice;
-          body.dataset.raw = acc;
-          flushStreamMarkdown(body, acc);
+          a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
+          a.body.dataset.raw = a.raw;
+          flushStreamMarkdown(a.body, a.raw);
           chatScrollIf(stick);
         }
       }
     }
     if (!sawDone && !sawError) {
-      acc += (acc ? '\n\n' : '') + '连接中断：未收到完成事件';
-      body.dataset.raw = acc;
-      flushStreamMarkdown(body, acc);
-    } else if (sawDone && !sawError && !acc) {
+      out.failed = true;
+      const a = agentEnsureAnswer(out);
+      const notice = '连接中断：未收到完成事件';
+      a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
+      flushStreamMarkdown(a.body, a.raw);
+    } else if (sawDone && !sawError && !acc && !out.failed) {
       acc = '模型未返回内容';
-      body.dataset.raw = acc;
-      flushStreamMarkdown(body, acc);
+      const a = agentEnsureAnswer(out);
+      a.raw = acc;
+      flushStreamMarkdown(a.body, a.raw);
     }
-    if (acc) state.history.push({ role: 'assistant', content: acc, ts: nowStamp() });
-    state.historyTotal = Math.max(state.historyTotal,
-      state.historyStart + state.history.length);
     if (isActive()) updateChatContextMeter();
   } catch (e) {
+    let a = out.answers[out.answers.length - 1];
+    if (!a) a = agentEnsureAnswer(out);
     if (e.name === 'AbortError') {
-      // 只把“已停止”标记渲染到界面上，不写进 acc，避免下一轮历史里出现这句提示。
-      flushStreamMarkdown(body, acc + '\n\n（已停止）');
+      out.failed = 'stopped';
+      a.raw = a.raw ? a.raw + '\n\n（已停止）' : '（已停止）';
+      flushStreamMarkdown(a.body, a.raw);
     } else {
-      flushStreamMarkdown(body, '出错：' + e.message);
+      out.failed = true;
+      const notice = '出错：' + e.message;
+      a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
+      flushStreamMarkdown(a.body, a.raw);
     }
   } finally {
-    bubble.classList.remove('typing');
+    out.turn.classList.remove('running');
+    const elapsed = agentDuration(Date.now() - out.startedAt);
+    if (out.failed === 'stopped') out.title.textContent = `已停止 · 用时 ${elapsed}`;
+    else if (out.failed) out.title.textContent = `失败 · 用时 ${elapsed}`;
+    else if (acc) out.title.textContent = `已完成 · 用时 ${elapsed}`;
+    else out.title.textContent = `未完成 · 用时 ${elapsed}`;
+    const persistedSteps = (() => {
+      try { return agentCollectSteps(out); }
+      catch (e) { return []; }
+    })();
+    if (acc || persistedSteps.length) {
+      state.history.push({
+        role: 'assistant', content: acc, ts: nowStamp(),
+        steps: persistedSteps, duration: elapsed,
+        failed: out.failed || false,
+      });
+      state.historyTotal = Math.max(state.historyTotal,
+        state.historyStart + state.history.length);
+    }
     state.running = false;
     state.starting = false;
     state.abort = null;

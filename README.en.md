@@ -56,7 +56,7 @@ new port, and an empty Enter exits. Twelve tabs:
 | Tab | What it does |
 |---|---|
 | Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\`. The Train page restores training logs only; environment install logs stay on the Environment page |
-| Chat | pick a config and type; the reply streams character by character and can be stopped |
+| Chat | pick a config and type; the reply streams character by character, and reasoning uses the same collapsible timeline as Agent and is saved with the session; stop at any time |
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
@@ -73,11 +73,6 @@ new port, and an empty Enter exits. Twelve tabs:
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
 > The tray menu also opens the WebUI, the launcher log and the install folder; startup output is
 > written to `.cache\launcher.log`.
-
-Phones and other machines on the same LAN can open `http://<host-LAN-IP>:49135/` — a **read-only
-chat page**: no token, chat only, and the train/config/signature tabs are unreachable. The first
-launch may prompt Windows Firewall; allow Python on **private networks**. Pass `start.exe --no-lan`
-to skip the LAN page.
 
 The command line is no longer a user entry point; `--config` / `--parent-pid` are an internal
 protocol between the WebUI and its child processes.
@@ -223,8 +218,6 @@ There is exactly one source:
 - The check reports Python version, architecture, torch / numpy / transformers, pip / ensurepip and CUDA;
 - If training dependencies are missing, Train / Chat / Server refuse to start until they are installed
   from the Environment tab;
-- The LAN chat page has no Environment tab; it checks the project Python automatically on send and
-  returns a clear error if the check fails;
 - There is no longer a “different Python per config” case, so multiple-interpreter conflicts are gone.
 
 If the check has not run or fails, training / chat / server do not start; there is no PATH fallback.
@@ -803,8 +796,8 @@ code\                   all Python
   config\version.json   project_name / version (read when building a release)
   webui.py              local web service entry: sets module path and calls main
   web\                  WebUI implementation modules
-    webui_main.py       port binding, HTTP server, LAN page, shutdown cleanup
-    webui_server.py     HTTP Handler / LANHandler and all API/SSE routes
+    webui_main.py       port binding, HTTP service and shutdown cleanup
+    webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
@@ -846,7 +839,6 @@ web\                    frontend served by webui.py
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
       main.js           chat UI, training controls, startup initialization, SSE sync
-  chat.html             LAN read-only chat page
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties\             four training configs
 res\                    corpora (not in git)
@@ -1131,7 +1123,8 @@ Send `/session` in QQ to list the chat’s numbered sessions and current selecti
 
 QQ uses a standard-library Python WebSocket implementation and requires access to
 `bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only
-when the bot is mentioned by default; this can be changed on the QQ tab. The protocol client was
+when the bot is mentioned by default; mentioning another group member does not trigger a reply.
+This can be changed on the QQ tab. The protocol client was
 written with reference to Tencent's public `@tencent-connect/qqbot-nodejs` source, but the official
 Node.js SDK is neither used at runtime nor distributed; see Credits and
 `licenses\QQBOT-NODEJS-MIT.txt` for the MIT license.
@@ -1380,6 +1373,9 @@ Definitions live in `.cache\openai_apis.json`; detection results live in
 `.cache\openai_status.json`. **Only the environment variable name is stored, not the Key.** Set the
 actual Key in the process environment before starting the WebUI, for example. Local services such
 as Ollama may leave the env-var name empty, in which case no `Authorization` header is sent.
+External API calls follow the system proxy (Windows Internet settings or `HTTP_PROXY` /
+`HTTPS_PROXY`); loopback addresses still connect directly. If `api.openai.com` needs a proxy,
+make sure the WebUI process inherits that proxy configuration.
 
 ```bat
 set OPENAI_API_KEY=sk-...

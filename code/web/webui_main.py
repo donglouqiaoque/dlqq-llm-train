@@ -2,21 +2,20 @@
 r"""本地 WebUI 启动入口。
 
 拆分后 webui.py 只负责设置模块搜索路径和调用 main()；端口绑定、
-HTTP 服务、局域网页面和信号清理集中在这里。
+HTTP 服务和信号清理集中在这里。
 """
 import argparse
 import os
 import secrets
 import sys
-import threading
 import webbrowser
 from http.server import ThreadingHTTPServer
 
 import common
 from webui_state import *
-from webui_runtime import local_ip, stop_all
+from webui_runtime import stop_all
 from webui_mcp import (load_ollama_url, mcp_monitor_start, mcp_start_all)
-from webui_server import Handler, LANHandler
+from webui_server import Handler
 import qq_service
 import webui_runtime
 
@@ -62,11 +61,6 @@ def main():
                     help="端口，默认 49134；被占用时会询问新端口")
     ap.add_argument("--host", default="127.0.0.1", help="监听地址，默认只绑本机")
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    ap.add_argument("--lan-port", type=int, default=49135,
-                    help="局域网对话页端口，默认 49135")
-    ap.add_argument("--lan-host", default="0.0.0.0",
-                    help="局域网对话页监听地址，默认所有网卡")
-    ap.add_argument("--no-lan", action="store_true", help="不启动局域网对话页")
     a = ap.parse_args()
 
     # JOB_HANDLE 属于 webui_runtime；通过模块赋值让 _join_job 读到新句柄。
@@ -88,19 +82,6 @@ def main():
     print("  dlqq-llm WebUI")
     print("=" * 66)
     print(f"[地址] {url}")
-
-    lan = None
-    if not a.no_lan:
-        try:
-            lan = ThreadingHTTPServer((a.lan_host, a.lan_port), LANHandler)
-        except OSError as e:
-            print(f"[警告] 局域网对话页没起来（{a.lan_host}:{a.lan_port}）：{e}")
-        else:
-            lan.daemon_threads = True
-            threading.Thread(target=lan.serve_forever, daemon=True,
-                             name="lan-chat").start()
-            print(f"[内网] http://{local_ip()}:{a.lan_port}/   （只有对话页）")
-            print("[提示] 首次可能需要在 Windows 防火墙里允许 Python 访问专用网络")
 
     if os.environ.get("DLQQ_LAUNCHER") == "tray":
         print("[注意] 右键托盘图标退出，所有子进程（训练/服务）一起结束")
@@ -125,11 +106,6 @@ def main():
         except Exception:
             pass
         stop_all()
-        if lan:
-            try:
-                lan.server_close()
-            except OSError:
-                pass
         print("[退出] 子进程已清理")
 
 

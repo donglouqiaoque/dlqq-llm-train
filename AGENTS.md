@@ -14,7 +14,7 @@
 
 ## 一、硬性规则（必须遵守）
 
-本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。三个模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。局域网和桥接服务不发布 CLI。
+本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。三个模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。桥接服务不发布 CLI。
 
 CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
 
@@ -129,8 +129,8 @@ code/                   所有 Python
   config/version.json   project_name / version（发行包脚本读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
   web/                  WebUI 实现模块
-    webui_main.py       端口绑定、HTTP 服务、局域网页、退出清理
-    webui_server.py     HTTP Handler / LANHandler 与全部 API/SSE 路由
+    webui_main.py       端口绑定、HTTP 服务和退出清理
+    webui_server.py     HTTP Handler 与全部 API/SSE 路由
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
     webui_mcp.py        MCP 配置、状态、重连和健康监控
@@ -173,7 +173,6 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
       qq.js             QQ 机器人配置、启停、会话和运行日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
-  chat.html             局域网只读对话页（LANHandler 托管）
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties/             四个训练配置（要开源，注释写给外人看）
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
@@ -248,10 +247,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 - **Job Object**：子进程还会加入一个 `KILL_ON_JOB_CLOSE` 的 Job，WebUI 进程一消失，内核
   直接杀掉 job 里的全部进程；托盘进程被强制结束时也能兜住，不依赖看门狗轮询。
 - **端口**：控制台默认 `127.0.0.1:49134`；被占用时**不自动换端口**，提示输入新端口，
-  直接回车退出（`--port` 指定时同样处理）；局域网只读对话页默认 `0.0.0.0:49135`
-  （`--lan-port` 改端口，`--no-lan` 关掉；占用时仅警告继续）。
-- **安全**：控制台只绑 `127.0.0.1`，每次启动生成一次性 token，`/api/*` 全部校验；
-  局域网端口不校验 token，但只放行对话页 + `/api/models` + `POST /api/chat`。
+  直接回车退出（`--port` 指定时同样处理）。
+- **安全**：控制台只绑 `127.0.0.1`，每次启动生成一次性 token，`/api/*` 全部校验。
 
 ## 四、WebUI 接口约定（改接口必须同步 `web/assert/js/*.js`，涉及结构时再改 `web/index.html`）
 
@@ -331,9 +328,6 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   webui 读线程按前缀识别后转成 SSE `server-chat`，页面「服务」页据此显示问答；
   embedding 成功时转成 `server-embedding`，在「向量」子页显示摘要。
 - SSE 用 `data: <json>\n\n`，一条连接一个线程；新增长连接接口要考虑线程上限。
-- **局域网端口**（`LANHandler`）只放行 `GET /`、`/chat.html`、`/logo.ico`、`/logo.png`、
-  `/libs/*`、`/assert/*`、`/api/models`、`/api/chat/configs` 与 `POST /api/chat`，其余路径一律 403；
-  `POST /api/chat` 的 `config` 必须是配置清单里的名字。改局域网接口时同步 `web/chat.html`。
 
 ## 五、配置文件（properties）约定
 
@@ -676,8 +670,7 @@ base64 字符数计费。聊天消息里的图片和输入框待发送图片预�
 - **桥接服务不是 agent**：不调用工具、不规划，只适合验证链路。
 - **Agent 工具过多**：一次勾选 100+ 个 MCP 工具会占用大量上下文，并增加模型编造工具名或
   生成被截断 tool_call 的概率；创建大文件时应只选相关文件工具，并让模型分块写入。
-- **WebUI 控制台只对本机**：控制台绑 `127.0.0.1` + 一次性 token；局域网只暴露只读对话页
-  （`0.0.0.0:49135`，无鉴权，同一内网的人都能聊）。
+- **WebUI 控制台只对本机**：控制台绑 `127.0.0.1` + 一次性 token。
 - **CPU 训练**很慢且不启用 bf16，只建议小模型跑通流程。
 
 ## 九、参考资料

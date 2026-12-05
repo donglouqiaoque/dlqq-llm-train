@@ -610,7 +610,8 @@ class QQBotClient:
         else:
             kind, target = "channel", str(data.get("channel_id") or "")
             sender = str(author.get("id") or "")
-        reply_allowed = not (event == "GROUP_MESSAGE_CREATE" and self.require_mention and "<@" not in content)
+        reply_allowed = is_self_mentioned(
+            event, data, self.api.app_id, self.require_mention)
         content = re_strip_mention(content)
         if not target or self._stop.is_set():
             return
@@ -673,6 +674,29 @@ class QQBotClient:
                         kind, target, msg_id, "抱歉，Agent 处理失败，请稍后再试。", sequences)
                 except Exception:
                     pass
+
+
+def is_self_mentioned(event, data, app_id, require_mention):
+    """判断群消息是否 @ 了机器人；@ 其他成员不能触发回复。
+
+    GROUP_AT_MESSAGE_CREATE 是 QQ 对“@ 机器人”的权威事件；
+    GROUP_MESSAGE_CREATE 需要看结构化 mentions 的 is_you，或退回到
+    内容里的 <@!appId> / <@appId> 标记。只有事件本身和 is_you 都不能
+    作为“@ 了别人”的放行条件。
+    """
+    if not require_mention or event != "GROUP_MESSAGE_CREATE":
+        return True
+    data = data if isinstance(data, dict) else {}
+    mentions = data.get("mentions")
+    if isinstance(mentions, list):
+        if any(isinstance(item, dict) and item.get("is_you") is True
+               for item in mentions):
+            return True
+    app_id = str(app_id or "")
+    content = str(data.get("content") or "")
+    if app_id:
+        return re.search(rf"<@!?{re.escape(app_id)}>", content) is not None
+    return False
 
 
 def re_strip_mention(text):

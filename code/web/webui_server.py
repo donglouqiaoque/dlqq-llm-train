@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""WebUI HTTP 与局域网只读对话页的 Handler。"""
+r"""WebUI HTTP Handler。"""
 import base64
 import datetime
 import hashlib
@@ -907,17 +907,15 @@ class Handler(BaseHTTPRequestHandler):
         STATE[which] = None
         self._json({"ok": True})
 
-    def _chat(self, body, qs, lan=False):
+    def _chat(self, body, qs):
         raw_cfg = str(body.get("config") or "").strip()
         if raw_cfg.startswith("cli:"):
-            if lan:
-                return self._err(403, "CLI 仅限本地控制台")
             return self._chat_cli(raw_cfg, body)
         if raw_cfg.startswith("api:"):
             api_id, upstream = parse_openai_model(raw_cfg)
             if not api_id or not upstream:
                 return self._err(400, "API 模型名不合法")
-            return self._chat_openai(api_id, upstream, body, lan)
+            return self._chat_openai(api_id, upstream, body)
         cfg = common.config_stem(raw_cfg)
         model = body.get("model") or ""
         # 前端传 messages（多轮）；也兼容旧的单条 text
@@ -944,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
         if ollama.is_remote(cfg):
             if not ollama.is_chat_model(ollama.model_tag(cfg)):
                 return self._err(400, "这个 Ollama 模型不支持对话")
-            return self._chat_ollama(cfg, body, text, lan)
+            return self._chat_ollama(cfg, body, text)
 
         # 按配置加载：模型路径和对话参数都来自 properties\<配置>.properties
         if cfg:
@@ -974,14 +972,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(400, src)
         known = verified_info(py)
         if not known:
-            if not lan:
-                return self._err(400, "项目 Python 还没检测过；请先在「环境」页点“检测环境”")
-            probe = probe_python(py, use_cache=False)
-            if not probe.get("ok") or not probe.get("torch") or not probe.get("transformers"):
-                return self._err(400, "对话失败：项目 Python 环境检测不通过：" +
-                                 (probe.get("error") or "缺少 torch / transformers"))
-            remember_verified(py, probe)
-            known = {"info": probe}
+            return self._err(400, "项目 Python 还没检测过；请先在「环境」页点“检测环境”")
         if not known["info"].get("torch") or not known["info"].get("transformers"):
             return self._err(400, "项目 Python 缺少 torch / transformers；请先在「环境」页安装训练依赖")
         with CHAT_LOCK:
@@ -1051,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, ValueError) as exc:
             self._sse("error", {"error": str(exc)})
 
-    def _chat_ollama(self, cfg, body, text, lan=False):
+    def _chat_ollama(self, cfg, body, text):
         """把 WebUI 的对话请求转给 Ollama，并把 SSE 转成前端 token 事件。"""
         tag = ollama.model_tag(cfg)
         msgs = body.get("messages")
@@ -1111,7 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-    def _chat_openai(self, api_id, model, body, lan=False):
+    def _chat_openai(self, api_id, model, body):
         """把 WebUI 对话转给用户配置的 OpenAI 兼容服务。"""
         api = find_openai_api(api_id)
         if not api:
@@ -3267,74 +3258,4 @@ class Handler(BaseHTTPRequestHandler):
             HUB.drop(q)
 
 
-class LANHandler(Handler):
-    """局域网只读对话页：只放行页面、模型清单和对话接口。
-
-    训练 / 配置 / 签名 / 服务管理 / SSE 一概 403，避免把控制台暴露到内网。
-    """
-
-    server_version = "dlqq-webui-lan/1.0"
-    GET_WHITELIST = ("/", "/chat.html", "/logo.ico", "/logo.png",
-                     "/api/models", "/api/chat/configs")
-    POST_WHITELIST = ("/api/chat",)
-
-    def _auth(self, qs):
-        return True                              # 内网对话页不带 token
-
-    def do_GET(self):
-        path = urlparse(self.path).path
-        if path.startswith("/libs/") or path.startswith("/assert/"):
-            self._static(path)
-            return
-        if path not in self.GET_WHITELIST:
-            self._err(403, "局域网只开放对话页")
-            return
-        if path in ("/", "/chat.html"):
-            self._send_file(os.path.join(WEB_DIR, "chat.html"),
-                            "text/html; charset=utf-8")
-        elif path == "/logo.ico":
-            self._send_file(LOGO_PATH,
-                            "image/x-icon")
-        elif path == "/logo.png":
-            self._send_file(LOGO_PNG_PATH,
-                            "image/png")
-        elif path == "/api/chat/configs":
-            self._json({"ok": True, "configs": list_chat_configs(include_api=False)})
-        else:
-            self._json({"ok": True, "models": list_models()})
-
-    def do_POST(self):
-        if urlparse(self.path).path not in self.POST_WHITELIST:
-            self._err(403, "局域网只开放对话页")
-            return
-        body = self._body()
-        allowed = {c["name"] for c in list_chat_configs(include_api=False)}
-        if (body.get("config") or "").strip() not in allowed:
-            self._err(400, "配置不在清单里")
-            return
-        try:
-            self._chat(body, {}, lan=True)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        except Exception as e:
-            traceback.print_exc()
-            try:
-                self._err(500, f"{type(e).__name__}: {e}")
-            except OSError:
-                pass
-
-    def _send_file(self, fp, ctype):
-        try:
-            with open(fp, "rb") as f:
-                data = f.read()
-        except OSError:
-            self._err(404, "文件不存在")
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
-
-__all__ = ["Handler", "LANHandler"]
+__all__ = ["Handler"]

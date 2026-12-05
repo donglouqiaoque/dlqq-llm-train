@@ -336,7 +336,7 @@ async function detectCurrentApi() {
   }
 }
 
-function agentMsg(role, text, ts, historyIndex, container) {
+function agentMsg(role, text, ts, historyIndex, container, avatar) {
   const parts = contentParts(text);
   text = parts.text;
   const state = container ? null : AGENT_STATES.get(CURRENT_AGENT_SESSION);
@@ -351,7 +351,8 @@ function agentMsg(role, text, ts, historyIndex, container) {
   if (historyIndex !== undefined && historyIndex !== null) {
     wrap.dataset.historyIndex = String(historyIndex);
   }
-  wrap.appendChild(el('div', 'avatar', role === 'user' ? (container ? 'QQ' : '你') : 'AI'));
+  wrap.appendChild(el('div', 'avatar', avatar ||
+    (role === 'user' ? (container ? 'QQ' : '你') : 'AI')));
   let body = null;
   let bubble = null;
   let turn = null;
@@ -511,7 +512,9 @@ function agentToolLabel(name) {
   // 未知工具仍显示原始名；多服务器重名时再补充服务器名，避免默认把
   // 已知中文标题拉长成“读取文件 · dlqq-mcp”。
   if (server) return `${raw} · ${server}`;
-  return raw.replace(/^dlqq_/, '').replace(/_/g, ' ') || '工具';
+  // 未知工具保留原始下划线；把下划线替换成空格会让 qq_send_file
+  // 之类的工具名看起来像少了标识符分隔符。
+  return raw.replace(/^dlqq_/, '') || '工具';
 }
 
 function agentToolPath(args) {
